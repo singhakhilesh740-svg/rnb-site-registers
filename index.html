@@ -1330,8 +1330,14 @@ function dayRate(desc,unit){const d=desc.toLowerCase();
   if(/half brick/.test(d))return 40;if(/brick/.test(d))return 8;if(/plaster/.test(d))return 60;if(/flooring|skirting|tile/.test(d))return 40;if(/foundation|footing|mass concrete/.test(d))return 30;
   if(/slab/.test(d))return 120;if(/plinth/.test(d)&&/beam/.test(d))return 30;if(/beam/.test(d))return 60;if(/column|pillar/.test(d))return 10;
   if(/stair/.test(d))return 4;if(/lintel/.test(d))return 3;return 30}
-function elemName(desc,unit){const d=desc.toLowerCase();const g=(cemRule(desc,unit||'cum')||cemRule(desc,'sqm')||{}).lab||'';
-  const e=/half brick/.test(d)?'Half brick masonry':/brick/.test(d)?(/in foundation|foundation and plinth/.test(d)?'Brick work (foundation)':'Brick work'):/plaster/.test(d)?'Plaster':/flooring|skirting|tile/.test(d)?'Flooring / tiles':
+/* human-readable floor name from the compact code returned by beamSlabFloor */
+function floorFullName(code){return ({GF:'Ground Floor','1F':'1st Floor','2F':'2nd Floor','3F':'3rd Floor','4F':'4th Floor','5F':'5th Floor',TR:'Terrace',BS:'Basement',PL:'Plinth Level','all-floor':'All Floors'})[code]||code}
+function elemName(desc,unit,itemNo,w){const d=desc.toLowerCase();const g=(cemRule(desc,unit||'cum')||cemRule(desc,'sqm')||{}).lab||'';
+  /* beam + slab of a floor are cast together, so they share one work-type bucket "Beam + Slab <Floor>". Non-floor beams (plinth beam) stay in their own bucket. The user's per-item floor override on w.itemFloors is honoured here. */
+  const bsFloor=beamSlabFloor({desc,name:'',itemNo},w);
+  let e;
+  if(bsFloor)e=`Beam + Slab ${floorFullName(bsFloor)}`;
+  else e=/half brick/.test(d)?'Half brick masonry':/brick/.test(d)?(/in foundation|foundation and plinth/.test(d)?'Brick work (foundation)':'Brick work'):/plaster/.test(d)?'Plaster':/flooring|skirting|tile/.test(d)?'Flooring / tiles':
    /foundation|footing|mass concrete/.test(d)?'PCC / foundation':/plinth/.test(d)&&/beam/.test(d)?'Plinth beam':/slab/.test(d)?'Slab':/beam/.test(d)?'Beam':/column|pillar/.test(d)?(/upto plinth|up to plinth/.test(d)?'Column (up to plinth)':'Column'):/stair/.test(d)?'Staircase':/lintel/.test(d)?'Lintel':'Other work';
   return `${e} – ${g}`}
 const xv=c=>{let v=c?.value;if(v&&typeof v==='object'&&!(v instanceof Date))v=v.result??v.text??(v.richText?v.richText.map(r=>r.text).join(''):null);return v};
@@ -1476,7 +1482,7 @@ const wkKey=p=>p.kind==='steel'?'Steel|kg':`${(p.name||'').split(' – ')[0]}|${
 function planMB(blocks,w=W()){return blocks.map((b,i)=>{const steel=/kg/i.test(b.unit)&&/steel|tmt|reinforce|\bbar/i.test(b.desc);
   const ru=steel?null:cemRule(b.desc,b.unit,w);
   const kind=steel?'steel':ru?(ru.kind==='conc'?'conc':'cem'):'other';
-  const name=steel?'Steel (TMT)':kind==='other'?'No cement content':elemName(b.desc,b.unit);
+  const name=steel?'Steel (TMT)':kind==='other'?'No cement content':elemName(b.desc,b.unit,b.itemNo,w);
   const p={i,kind,bill:b.bill||'',use:kind!=='other'&&!!b.date&&(!steel||!!b.dia),itemNo:b.itemNo,date:b.date,desc:b.desc,qty:b.total,unit:b.unit,page:b.page,dia:b.dia,
     grade:ru?.grade||null,lab:ru?.key||'',rlab:ru?.lab||'',src:ru?.src||'',ctrl:!!ru?.ctrl,agg:ru?.agg||{},name,per:ru?Math.round(ru.kg/50*100)/100:0};
   p.wk=wkKey(p);p.avg=num(w.dayAvg?.[p.wk])||dayRate(b.desc,b.unit);p.days=Math.max(1,Math.round(b.total/p.avg));return p})}
@@ -1508,37 +1514,44 @@ function steelEntries(plan){const out=[];let c=Date.now();
 const slumpReq=desc=>/foundation|footing|mass concrete|1\s*:\s*[34]\s*:\s*[68]/i.test(desc)?'25-75':'50-100';
 /* Beam + slab of the SAME floor are cast together on the same day – so they share concrete, slump and cubes. This helper returns a non-empty floor label only for beam/slab items (plinth beam excluded, since it is cast with the plinth, not with a slab).
    The floor label normalises common names (GF / 1F / 2F / 3F / TR / BS / PL) so "First Floor", "FF" and "1F" all bucket together. Items without any floor cue fall back to "all-floor" so a MB like "Beams For All Floor" + "Slab All floors" still combines. */
-function beamSlabFloor(p){const d=(p.desc||'').toLowerCase();const n=(p.name||'').toLowerCase();const t=d+' '+n;
+/* Floor codes the user can pick for an item. "none" forces separate. "all-floor" is the sentinel for an item that could pour on any floor. */
+const FLOOR_CODES=['GF','1F','2F','3F','4F','5F','TR','BS','PL','all-floor'];
+/* Returns the floor code for an item: user's explicit override from w.itemFloors wins, then auto-detect from desc, else ''. "none" override means do NOT club this item. */
+function beamSlabFloor(p,w){
+  const over=w&&w.itemFloors&&p.itemNo!=null?w.itemFloors[String(p.itemNo)]:null;
+  if(over==='none')return '';
+  if(over&&FLOOR_CODES.includes(over))return over;
+  const d=(p.desc||'').toLowerCase();const n=(p.name||'').toLowerCase();const t=d+' '+n;
   /* staircase, lintel, chajja and waist slab are cast separately (not with the main floor beam+slab pour) */
   if(/\b(staircase|stair\s*case|stair|waist\s*slab|lintel|chajja|coping|parapet)\b/.test(t))return '';
   const isBeam=/\bbeam(s)?\b/.test(t)&&!/plinth\s*beam/.test(t);const isSlab=/\bslab(s)?\b/.test(t);
   if(!(isBeam||isSlab))return '';
   const m=t.match(/\b(ground\s*floor|first\s*floor|second\s*floor|third\s*floor|fourth\s*floor|fifth\s*floor|terrace|basement|plinth\s*level|roof|\bgf\b|\bff\b|\b1\s*st\s*floor\b|\b2\s*nd\s*floor\b|\b3\s*rd\s*floor\b|\b1f\b|\b2f\b|\b3f\b|\b4f\b)/i);
   if(!m)return 'all-floor';
-  const w=m[0].toUpperCase().replace(/\s+/g,'');
+  const wu=m[0].toUpperCase().replace(/\s+/g,'');
   const map={'GROUNDFLOOR':'GF','GF':'GF','FIRSTFLOOR':'1F','1STFLOOR':'1F','FF':'1F','1F':'1F','SECONDFLOOR':'2F','2NDFLOOR':'2F','2F':'2F','THIRDFLOOR':'3F','3RDFLOOR':'3F','3F':'3F','FOURTHFLOOR':'4F','4F':'4F','FIFTHFLOOR':'5F','TERRACE':'TR','ROOF':'TR','BASEMENT':'BS','PLINTHLEVEL':'PL'};
-  return map[w]||w}
+  return map[wu]||wu}
 /* beam+slab daily cast grouping, used by cubes, slumps and the Settings daily-output display.
    key = date | grade | floor label (empty floor ⇒ unique per item so other items stay separate). */
-function bsGroups(plan){const groups={};
-  plan.filter(p=>p.use&&p.kind==='conc').forEach(p=>splitDays(p).forEach(x=>{const f=beamSlabFloor(p);
+function bsGroups(plan,w){const groups={};
+  plan.filter(p=>p.use&&p.kind==='conc').forEach(p=>splitDays(p).forEach(x=>{const f=beamSlabFloor(p,w);
     const k=f?x.d+'|'+p.grade+'|'+f:x.d+'|'+p.grade+'|__'+p.itemNo;
     const g=groups[k]??={date:x.d,grade:p.grade,floor:f,qty:0,parts:[]};g.qty+=x.q;g.parts.push({p,q:x.q})}));
   return Object.values(groups)}
-function slumpEntries(plan){const out=[];let c=Date.now();
-  bsGroups(plan).forEach(g=>{const combined=g.parts.length>1;const main=g.parts[0].p;
+function slumpEntries(plan,w){const out=[];let c=Date.now();
+  bsGroups(plan,w).forEach(g=>{const combined=g.parts.length>1;const main=g.parts[0].p;const fl=g.floor?floorFullName(g.floor):'';
     const label=g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}) ${fmt(x.q,2)} ${x.p.unit}`).join(' + ');
     out.push({id:uid(),_c:c++,date:g.date,grade:GRADES.includes(g.grade)?g.grade:'',
-      structure:`${label}${combined?` (${g.floor||'same floor'} beam + slab cast together, total ${fmt(g.qty,2)} ${main.unit})`:''}`,
-      req:slumpReq(main.desc),remarks:combined?`${g.floor||'same floor'} beam + slab cast on ${fdate(g.date)} – enter slump measured at site`:`From ${mbRef(main)} – enter slump measured at site`,src:'mbx'})});
+      structure:`${label}${combined?` (Beam + Slab ${fl||'same floor'} cast together, total ${fmt(g.qty,2)} ${main.unit})`:''}`,
+      req:slumpReq(main.desc),remarks:combined?`Beam + Slab ${fl||'same floor'} cast on ${fdate(g.date)} – enter slump measured at site`:`From ${mbRef(main)} – enter slump measured at site`,src:'mbx'})});
   return out}
-function cubeEntries(plan){const out=[];let c=Date.now();
-  bsGroups(plan).filter(g=>fck(g.grade)).forEach(g=>{const n=Math.max(1,reqSamples(g.qty));const combined=g.parts.length>1;const main=g.parts[0].p;
+function cubeEntries(plan,w){const out=[];let c=Date.now();
+  bsGroups(plan,w).filter(g=>fck(g.grade)).forEach(g=>{const n=Math.max(1,reqSamples(g.qty));const combined=g.parts.length>1;const main=g.parts[0].p;const fl=g.floor?floorFullName(g.floor):'';
     const label=combined?g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}) ${fmt(x.q,2)}`).join(' + '):`${main.name.split(' – ')[0]} (Item ${main.itemNo})`;
     for(let k=1;k<=n;k++)out.push({id:uid(),_c:c++,date:g.date,grade:g.grade,
-      mark:`${label}${combined?' ('+(g.floor||'same floor')+' beam + slab)':''}${n>1?` – Set ${k}/${n}`:''}`,
+      mark:`${label}${combined?' (Beam + Slab '+(fl||'same floor')+')':''}${n>1?` – Set ${k}/${n}`:''}`,
       qty:k===1?String(+g.qty.toFixed(2)):'',setN:k,setTot:n,cubesN:'6',cubeSize:'15 સે.મી.',
-      remarks:`${combined?`${g.floor||'same floor'} beam + slab (combined ${fmt(g.qty,2)} ${main.unit}) cast on ${fdate(g.date)}`:`From ${mbRef(main)}`} – Set ${k} of ${n}; enter readings from lab report`,src:'mbx'})});
+      remarks:`${combined?`Beam + Slab ${fl||'same floor'} (combined ${fmt(g.qty,2)} ${main.unit}) cast on ${fdate(g.date)}`:`From ${mbRef(main)}`} – Set ${k} of ${n}; enter readings from lab report`,src:'mbx'})});
   return out}
 /* ---------- MB se baaki registers (sirf MB ke data se: tarikh, item, jaththo; test results kabhi nahi) ---------- */
 /* testing frequency – defaults as per CPWD Specifications 2019 (Vol. 1) / IS 456; editable in Settings */
@@ -1571,8 +1584,8 @@ const mkRows=(rows)=>{let c=Date.now();return rows.sort((a,b)=>(a.date||a.billDa
 const MBGEN={
  cement4:x=>x.cem,
  steel2:x=>x.stl,
- slump:x=>slumpEntries(x.plan),
- cube3:x=>cubeEntries(x.plan),
+ slump:x=>slumpEntries(x.plan,x.w),
+ cube3:x=>cubeEntries(x.plan,x.w),
  cement1:x=>{const g={};x.used.filter(p=>p.kind!=='steel'&&p.per>0).forEach(p=>{const k=p.bill||'RA bill';g[k]??={bags:0,last:''};g[k].bags+=Math.round(p.qty*p.per);if(p.date>g[k].last)g[k].last=p.date});
    return mkRows(Object.entries(g).map(([b,o])=>({billDate:o.last,cons:String(o.bags),remarks:`${b} – consumption as per MB (standard). Enter receipts`})))},
  steel1:x=>{const g={};x.used.filter(p=>p.kind==='steel'&&p.dia).forEach(p=>{const k=p.bill||'RA bill';g[k]??={last:'',d:{}};if(p.date>g[k].last)g[k].last=p.date;Object.entries(p.dia).forEach(([d,v])=>g[k].d[d]=(g[k].d[d]||0)+v/1000)});
@@ -1694,7 +1707,7 @@ const isMbRow=e=>e.src==='mbx'||(!e.src&&/^From MB\b/.test(e.remarks||''));
 function p4Stale(w){try{const want={};planMB(blocksFromEntries(w),w).filter(p=>p.use&&p.per>0&&p.date&&p.kind!=='steel').forEach(p=>want[p.itemNo]=(want[p.itemNo]||0)+Math.round(p.qty*p.per));
   const have={};rowsOf('cement4',w).filter(r=>String(r.itemNo||'').trim()).forEach(r=>have[r.itemNo]=(have[r.itemNo]||0)+(+r.used||0));
   if(!Object.keys(have).length)return false;return [...new Set([...Object.keys(want),...Object.keys(have)])].some(k=>Math.abs((want[k]||0)-(have[k]||0))>1)}catch(e){return false}}
-function mbSig(w){let h=0;const st=x=>{for(const ch of String(x)){h=Math.imul(h^ch.charCodeAt(0),16777619)}};mbOf(w).entries.forEach(e=>{st(e.itemNo);st(e.date||'');st(e.bill);st(JSON.stringify(e.lines||[]))});st(JSON.stringify(w.mix||{}));return (h>>>0).toString(36)}
+function mbSig(w){let h=0;const st=x=>{for(const ch of String(x)){h=Math.imul(h^ch.charCodeAt(0),16777619)}};mbOf(w).entries.forEach(e=>{st(e.itemNo);st(e.date||'');st(e.bill);st(JSON.stringify(e.lines||[]))});st(JSON.stringify(w.mix||{}));st(JSON.stringify(w.itemFloors||{}));return (h>>>0).toString(36)}
 function autoRefill(w){try{if(!w||W()!==w)return;const sig=mbSig(w);const ck=w.id+'|'+sig+'|'+rowsOf('cement4',w).length;const fresh=P4CK.get(w.id)===ck;if(w.splitVer===SPLIT_VER&&(w.mbSig==null||w.mbSig===sig)&&(fresh||!p4Stale(w))){P4CK.set(w.id,ck);return}const ids=REGS.filter(g=>MBGEN[g.id]).map(g=>g.id);
   if(!ids.length){w.splitVer=SPLIT_VER;w.mbSig=sig;return}const bl=blocksFromEntries(w);if(!bl.length)return;const plan=planMB(bl,w);const bills=[...new Set(bl.map(b=>b.bill))];const x=mbCtx(plan,freqOf(w),{bill:bills[bills.length-1]});
   ids.forEach(id=>{const old=rowsOf(id,w);const om=old.filter(isMbRow).sort((a,b)=>(a.date||'')<(b.date||'')?-1:1);const ents=MBGEN[id](x);
@@ -2461,13 +2474,26 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   const wks=[...WK_DEF];Object.keys(w.dayAvg).forEach(k=>{if(!wks.some(x=>x[0]===k)){const[n,u]=k.split('|');wks.push([k,n,n.toLowerCase(),u])}});
   const F=freqOf(w);
   /* MB per work-type: bill-wise, date-wise, item-wise – shown under each daily-output row so user can guess the daily rate */
-  const dayMB={};const bsCombined=[];try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
+  const dayMB={};const bsByFloor={};const bsItems=[];w.itemFloors??={};try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
     plan.filter(p=>p.date&&p.kind!=='other').forEach(p=>{(dayMB[p.wk]??=[]).push({bill:p.bill||'RA bill',date:p.date,itemNo:p.itemNo,qty:p.kind==='steel'?Math.round(p.qty)/1000:p.qty,unit:unitOf(p.unit)||p.unit})});
     Object.values(dayMB).forEach(a=>a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(parseFloat(x.itemNo)||0)-(parseFloat(y.itemNo)||0)));
-    /* beam + slab of the same floor cast together on the same day – the combined daily qty that drives the cube / slump counts */
-    bsGroups(plan).filter(g=>g.parts.length>1&&fck(g.grade)).forEach(g=>{bsCombined.push({date:g.date,grade:g.grade,floor:g.floor||'same floor',qty:g.qty,unit:g.parts[0].p.unit,parts:g.parts.map(x=>({no:x.p.itemNo,name:x.p.name.split(' – ')[0],qty:x.q})),cubes:Math.max(1,reqSamples(g.qty))})});
-    bsCombined.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0)
+    /* collect every concrete item that LOOKS like a beam / slab (desc test, ignoring the user override) so the user can see what the app thinks and change the floor for any item */
+    const seen={};plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const t=((p.desc||'')+' '+(p.name||'')).toLowerCase();
+      const isBeam=/\bbeam(s)?\b/.test(t)&&!/plinth\s*beam/.test(t);const isSlab=/\bslab(s)?\b/.test(t);
+      const skip=/\b(staircase|stair\s*case|stair|waist\s*slab|lintel|chajja|coping|parapet)\b/.test(t);
+      if((!isBeam&&!isSlab)||skip)return;
+      const role=isSlab?'Slab':'Beam';const pk=p.itemNo+'|'+role;if(seen[pk])return;seen[pk]=1;
+      bsItems.push({no:p.itemNo,role,grade:p.grade,qty:p.qty,unit:p.unit,current:beamSlabFloor(p,w)||'auto'})});
+    /* TOTAL beam + slab qty per floor × grade (not per day) – this total drives the cube sample count via reqSamples(). */
+    plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const f=beamSlabFloor(p,w);if(!f)return;
+      const key=f+'|'+p.grade;const g=bsByFloor[key]??={floor:f,floorLabel:floorFullName(f),grade:p.grade,qty:0,unit:p.unit,parts:{}};
+      g.qty+=p.qty;
+      const role=/\bslab\b/.test(((p.desc||'')+' '+(p.name||'')).toLowerCase())?'Slab':'Beam';
+      const pk=p.itemNo+'|'+role;
+      g.parts[pk]??={no:p.itemNo,role,qty:0};g.parts[pk].qty+=p.qty})
   }catch(e){}
+  const bsRows=Object.values(bsByFloor).sort((a,b)=>a.floorLabel<b.floorLabel?-1:a.floorLabel>b.floorLabel?1:a.grade<b.grade?-1:1).map(g=>({...g,cubes:Math.max(1,reqSamples(g.qty)),parts:Object.values(g.parts)}));
+  bsItems.sort((a,b)=>(parseFloat(a.no)||0)-(parseFloat(b.no)||0)||(a.role<b.role?-1:1));
   $('#main').innerHTML=`<div class="sheethead"><div><h2>⚙ Settings – this work</h2><div class="sub">${esc(w.name)}</div></div>
     <div class="actions"><button class="btn" id="setGoP4" title="Open Cement Patrak-4 to see the impact">Open Patrak-4</button><button class="btn primary" id="setSave" title="Save and regenerate the registers from the MB using these values">Save &amp; apply</button></div></div>
    <div class="list"><h3>1. Controlled concrete – mix design (per cum)</h3><div style="padding:12px 16px">
@@ -2485,10 +2511,15 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
       const info=mb&&mb.length?`<div class="note" style="margin-top:4px;font-size:12px;line-height:1.5"><b>${mb.length} MB entries</b> (total ${fmt(total,2)} ${esc(u)}): ${mb.map(x=>`${esc(x.bill)} ${fdate(x.date)} <b>Item ${esc(x.itemNo)}: ${fmt(x.qty,2)}</b>`).join(' · ')}</div>`:'<div class="note" style="margin-top:4px;font-size:12px;opacity:.65">No MB entries for this work yet.</div>';
       return `<tr><td style="min-width:260px">${esc(n)}${info}</td><td><input data-wk="${esc(k)}" value="${w.dayAvg[k]??''}" placeholder="${dayRate(d,u==='kg'?'kg':'')}" inputmode="decimal" style="width:110px"></td><td>${esc(u)}/day</td><td class="n">${dayRate(d,u==='kg'?'kg':'')}</td></tr>`}).join('')}
     </tbody></table></div>
-    ${bsCombined.length?`<div style="margin-top:14px"><p class="note" style="margin:0 0 6px 0"><b>Beam + slab cast together per floor</b> – beam and slab of the same floor share one concrete batch, so their daily cast quantities are clubbed. The cube-sample count on the Concrete Cube register (Patrak-3) is decided from the <b>combined</b> daily quantity, not each item's own quantity.</p>
-      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Cast date</th><th>Floor</th><th>Grade</th><th>Items combined</th><th>Combined qty</th><th>Cube samples</th></tr></thead><tbody>
-      ${bsCombined.map(g=>`<tr><td>${fdate(g.date)}</td><td><b>${esc(g.floor)}</b></td><td>${esc(g.grade)}</td><td>${g.parts.map(x=>`Item ${esc(x.no)} ${esc(x.name)} <b>${fmt(x.qty,2)}</b>`).join(' + ')}</td><td class="n"><b>${fmt(g.qty,2)} ${esc(g.unit)}</b></td><td class="n"><b>${g.cubes}</b></td></tr>`).join('')}
-      </tbody></table></div></div>`:''}
+    ${bsItems.length?`<div style="margin-top:14px"><p class="note" style="margin:0 0 6px 0"><b>Beam + Slab combined by floor</b> – beam and slab of the same floor are cast together as one concrete batch, so the daily output above groups them under a single <b>"Beam + Slab &lt;Floor&gt;"</b> row. If the MB description doesn't name the floor (e.g. "BEAMS For All Floor"), pick the actual floor here. The cube sample count is decided from the <b>combined total</b> per floor (IS 456 – 1 sample up to 5 cum, 2 for 6–15, 3 for 16–30, 4 for 31–50, +1 per 50 cum thereafter).</p>
+      <p class="note" style="margin:6px 0"><b>1. Tag each beam / slab item with its floor</b> – pick "Do not club" to force an item to stay separate.</p>
+      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Item No.</th><th>Beam / Slab</th><th>Grade</th><th>MB qty</th><th>Floor</th></tr></thead><tbody>
+      ${bsItems.map(b=>`<tr><td><b>${esc(b.no)}</b></td><td>${esc(b.role)}</td><td>${esc(b.grade||'')}</td><td class="n">${fmt(b.qty,2)} ${esc(b.unit)}</td><td><select data-floor="${esc(b.no)}"><option value="auto" ${!w.itemFloors[b.no]?'selected':''}>Auto-detect (${esc(floorFullName(b.current==='auto'?'all-floor':b.current)||'none')})</option>${FLOOR_CODES.map(c=>`<option value="${c}" ${w.itemFloors[b.no]===c?'selected':''}>${esc(floorFullName(c))}</option>`).join('')}<option value="none" ${w.itemFloors[b.no]==='none'?'selected':''}>Do not club</option></select></td></tr>`).join('')}
+      </tbody></table></div>
+      ${bsRows.length?`<p class="note" style="margin:10px 0 6px"><b>2. Combined total per floor</b> (based on the mapping above) – this is what drives the cube sample count.</p>
+      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Floor pour</th><th>Grade</th><th>Items (MB)</th><th>Total qty</th><th>Cube samples</th></tr></thead><tbody>
+      ${bsRows.map(g=>`<tr><td><b>Beam + Slab ${esc(g.floorLabel)}</b></td><td>${esc(g.grade)}</td><td>${g.parts.map(x=>`Item ${esc(x.no)} ${esc(x.role)} <b>${fmt(x.qty,2)}</b>`).join(' + ')}</td><td class="n"><b>${fmt(g.qty,2)} ${esc(g.unit)}</b></td><td class="n"><b>${g.cubes}</b></td></tr>`).join('')}
+      </tbody></table></div>`:'<p class="note" style="margin:10px 0 0">No floors tagged yet – pick a floor above to see the combined total and cube samples.</p>'}</div>`:''}
     </div></div>
    <div class="list"><h3>3. Testing frequency</h3><div style="padding:12px 16px"><div class="mbxg">${Object.keys(FREQ_DEF).map(k=>`<label class="chk" style="display:flex;gap:8px;align-items:center">${FREQ_L[k].split('__')[0]}<input data-fq="${k}" value="${F[k]}" inputmode="numeric" style="width:90px;padding:5px 8px;border:1px solid var(--rule-strong);border-radius:6px">${FREQ_L[k].split('__')[1]}</label>`).join('')}</div></div></div>
    <p class="note">After clicking <b>Save</b>, the registers (Cement Patrak-4, Patrak-1, slump, cube, sampling and Material Planning) are regenerated automatically from the MB with the new values. Open the register you want to check – the impact is already in it.</p>`;
@@ -2498,13 +2529,15 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   const save=(quiet)=>{const mix0=JSON.stringify(w.mix||{}),avg0=JSON.stringify(w.dayAvg||{})+w.dayVar;M.querySelectorAll('tr[data-g]').forEach(tr=>{const g=tr.dataset.g;const o={...(w.mix[g]||{})};tr.querySelectorAll('[data-k]').forEach(i=>{const v=i.value.trim();if(v==='')delete o[i.dataset.k];else o[i.dataset.k]=i.dataset.k==='ref'?v:num(v)});
       if(Object.keys(o).some(k=>!['ref','src'].includes(k)))w.mix[g]=o;else delete w.mix[g]});
     M.querySelectorAll('[data-wk]').forEach(i=>{const v=num(i.value);if(v>0)w.dayAvg[i.dataset.wk]=v;else delete w.dayAvg[i.dataset.wk]});{const vv=num($('#setVar')?.value);if(vv!=null&&vv>=0)w.dayVar=Math.min(60,vv)}
+    /* beam/slab per-item floor overrides */
+    w.itemFloors??={};M.querySelectorAll('[data-floor]').forEach(s=>{const no=s.dataset.floor;const v=s.value;if(v==='auto')delete w.itemFloors[no];else w.itemFloors[no]=v});
     const fq={};M.querySelectorAll('[data-fq]').forEach(i=>{const v=num(i.value);if(v>0)fq[i.dataset.fq]=v});w.freq=fq;if(JSON.stringify(w.mix||{})!==mix0||JSON.stringify(w.dayAvg||{})+w.dayVar!==avg0)delete w.splitVer;persist();if(!quiet)toast('Settings saved')};
   $('#setGoP4').onclick=()=>go('cement4');
-  $('#setSave').onclick=()=>{const before={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{})};
+  $('#setSave').onclick=()=>{const before={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{})};
     const b4={cem:rowsOf('cement4',w).filter(r=>r.src==='mbx').length,slump:rowsOf('slump',w).length,cube:rowsOf('cube3',w).length,sampling:rowsOf('sampling',w).length,aggTest:rowsOf('aggTest',w).length};
     save(true);
-    const after={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{})};
-    const changed=[];if(before.mix!==after.mix)changed.push('mix design');if(before.avg!==after.avg)changed.push('daily output');if(before.v!==after.v)changed.push('variation');if(before.fq!==after.fq)changed.push('test frequency');
+    const after={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{})};
+    const changed=[];if(before.mix!==after.mix)changed.push('mix design');if(before.avg!==after.avg)changed.push('daily output');if(before.v!==after.v)changed.push('variation');if(before.fq!==after.fq)changed.push('test frequency');if(before.fl!==after.fl)changed.push('beam/slab floor tags');
     delete w.splitVer;delete w.mbSig;P4CK.delete(w.id);persist();
     /* force autoRefill to run NOW (before render) so toast shows real after-counts */
     autoRefill(w);syncReceipts(w);autoOpening(w);
@@ -2713,7 +2746,7 @@ function applyFields(w,type,d){const c=mbOf(w).cover;const out=[];const set=(o,k
   return out}
 const mixKey=g=>{const x=String(g).toUpperCase().replace(/\s/g,'');const n=/M-?(\d+)/.exec(x);return n?'M'+(+n[1]>=100?+n[1]/10:+n[1]):String(g)};
 /* snapshot for Undo */
-const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix'];
+const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix','itemFloors'];
 const SNAP_REGS=['cement4','cement1','steel1','steel2','cementTest','mixDesign'];
 const snapW=w=>JSON.stringify({w:Object.fromEntries(SNAP_KEYS.map(k=>[k,w[k]===undefined?null:w[k]])),cover:mbOf(w).cover,regs:Object.fromEntries(SNAP_REGS.map(id=>[id,rowsOf(id,w)]))});
 function undoSnap(w,s){const o=JSON.parse(s);Object.entries(o.w).forEach(([k,v])=>{if(v===null)delete w[k];else w[k]=v});mbOf(w).cover=o.cover;if(o.regs){state.data[w.id]??={};Object.entries(o.regs).forEach(([id,rows])=>{state.data[w.id][id]=rows;persist(id)})}persist()}
