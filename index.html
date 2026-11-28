@@ -1501,10 +1501,22 @@ function splitDays(p){const n0=Math.max(1,+p.days||1);const R=rng(`${p.itemNo}|$
   {const m=wt.reduce((a,v)=>a+v,0)/n;wt=wt.map(v=>v/m)}const sw=n;let ql=p.qty;
   return days.map((d,k)=>{const last=k===n-1;const q=last?Math.round(ql*100)/100:Math.round(p.qty*wt[k]/sw*100)/100;ql-=q;return {d,q,f:p.qty?q/p.qty:1/n}})}
 const mbRef=p=>`MB ${p.date?fdate(p.date):''}${p.page?' '+p.page:''}`;
-function cementEntries(plan){const out=[];let c=Date.now();
-  plan.filter(p=>p.use&&p.per>0&&p.date&&p.kind!=='steel').forEach(p=>{const bags=Math.round(p.qty*p.per);const sp=splitDays(p);let left=bags;
-    sp.forEach((x,k)=>{const bg=k===sp.length-1?left:Math.round(bags*x.f);left-=bg;
-      out.push({id:uid(),_c:c++,date:x.d,itemNo:p.itemNo,item:p.name,workQty:`${fmt(x.q,2)} ${p.unit}`,used:String(bg),remarks:`From ${mbRef(p)} (${p.src}: ${fmt(p.per*50,2)} kg/${unitOf(p.unit)})`,src:'mbx',mq:x.q,mk:p.lab,mf:{u:unitOf(p.unit),cement:p.per*50,...p.agg}})})});
+function cementEntries(plan,w){const out=[];let c=Date.now();
+  /* step 1 – per-item per-day shares (same as before, so each item still splits across days) */
+  const perItem=[];plan.filter(p=>p.use&&p.per>0&&p.date&&p.kind!=='steel').forEach(p=>{const bags=Math.round(p.qty*p.per);const sp=splitDays(p);let left=bags;
+    sp.forEach((x,k)=>{const bg=k===sp.length-1?left:Math.round(bags*x.f);left-=bg;perItem.push({p,d:x.d,q:x.q,bg})})});
+  /* step 2 – collapse same-day same-floor beam+slab shares into ONE row (as they are cast from one concrete batch). Other items stay as their own rows. */
+  const groups={};const singles=[];
+  perItem.forEach(e=>{const f=beamSlabFloor(e.p,w);if(!f){singles.push(e);return}
+    const k=e.d+'|'+f+'|'+e.p.grade;const g=groups[k]??={d:e.d,floor:f,grade:e.p.grade,parts:[]};g.parts.push(e)});
+  Object.values(groups).forEach(g=>{const combined=g.parts.length>1;const main=g.parts[0].p;const totQ=g.parts.reduce((a,x)=>a+x.q,0);const totB=g.parts.reduce((a,x)=>a+x.bg,0);const unit=main.unit;
+    const itemNo=combined?g.parts.map(x=>x.p.itemNo).join('+'):main.itemNo;
+    const name=combined?`Beam + Slab ${floorFullName(g.floor)} – ${main.lab||''}`.replace(/\s*–\s*$/,''):main.name;
+    const workQty=combined?`${g.parts.map(x=>`Item ${x.p.itemNo} ${fmt(x.q,2)}`).join(' + ')} = ${fmt(totQ,2)} ${unit}`:`${fmt(totQ,2)} ${unit}`;
+    const remarks=combined?`Beam + Slab ${floorFullName(g.floor)} cast together on ${fdate(g.d)} (${main.src}: ${fmt(main.per*50,2)} kg/${unitOf(unit)})`:`From ${mbRef(main)} (${main.src}: ${fmt(main.per*50,2)} kg/${unitOf(unit)})`;
+    out.push({id:uid(),_c:c++,date:g.d,itemNo,item:name,workQty,used:String(totB),remarks,src:'mbx',mq:totQ,mk:main.lab,mf:{u:unitOf(unit),cement:main.per*50,...main.agg}})});
+  singles.forEach(e=>{const p=e.p;
+    out.push({id:uid(),_c:c++,date:e.d,itemNo:p.itemNo,item:p.name,workQty:`${fmt(e.q,2)} ${p.unit}`,used:String(e.bg),remarks:`From ${mbRef(p)} (${p.src}: ${fmt(p.per*50,2)} kg/${unitOf(p.unit)})`,src:'mbx',mq:e.q,mk:p.lab,mf:{u:unitOf(p.unit),cement:p.per*50,...p.agg}})});
   return out}
 function steelEntries(plan){const out=[];let c=Date.now();
   plan.filter(p=>p.use&&p.kind==='steel'&&p.dia).forEach(p=>{const sp=splitDays(p);const left={};Object.keys(p.dia).forEach(d=>left[d]=Math.round(p.dia[d])/1000);
@@ -1569,7 +1581,7 @@ function tranches(ev,f){ev=ev.slice().sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:0);const 
   out.forEach(t=>t.upto=Math.min(cum,t.k*f));return {list:out,total:cum}}
 function mbCtx(plan,F,r){const w=W();const used=plan.filter(p=>p.use&&p.date);
   const ev=[];used.forEach(p=>{if(p.kind==='other'&&!isTile(p))return;splitDays(p).forEach(x=>ev.push({d:x.d,q:x.q,p}))});
-  const cem=cementEntries(plan),stl=steelEntries(plan);
+  const cem=cementEntries(plan,w),stl=steelEntries(plan);
   const last=used.reduce((m,p)=>p.date>m?p.date:m,'');
   const cemEv=cem.map(e=>({d:e.date,q:(+e.used||0)*0.05}));
   const concEv=ev.filter(e=>e.p.kind==='conc');
@@ -2484,17 +2496,21 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     plan.filter(p=>p.date&&p.kind!=='other').forEach(p=>{(dayMB[p.wk]??=[]).push({bill:p.bill||'RA bill',date:p.date,itemNo:p.itemNo,qty:p.kind==='steel'?Math.round(p.qty)/1000:p.qty,unit:unitOf(p.unit)||p.unit})});
     Object.values(dayMB).forEach(a=>a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(parseFloat(x.itemNo)||0)-(parseFloat(y.itemNo)||0)));
     /* collect every concrete item that LOOKS like a beam / slab (desc test, ignoring the user override) so the user can see what the app thinks and change the floor for any item */
-    const seen={};plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const t=((p.desc||'')+' '+(p.name||'')).toLowerCase();
-      const isBeam=/\bbeam(s)?\b/.test(t)&&!/plinth\s*beam/.test(t);const isSlab=/\bslab(s)?\b/.test(t);
-      const skip=/\b(staircase|stair\s*case|stair|waist\s*slab|lintel|chajja|coping|parapet)\b/.test(t);
+    const seen={};plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const dd=(p.desc||'').toLowerCase();
+      /* use the DESCRIPTION only – p.name now starts with "Beam + Slab" for every beam/slab item, so would always classify as "Slab" */
+      const isBeam=/\bbeam(s)?\b/.test(dd)&&!/plinth\s*beam/.test(dd);const isSlab=/\bslab(s)?\b/.test(dd);
+      const skip=/\b(staircase|stair\s*case|stair|waist\s*slab|lintel|chajja|coping|parapet)\b/.test(dd);
       if((!isBeam&&!isSlab)||skip)return;
-      const role=isSlab?'Slab':'Beam';const pk=p.itemNo+'|'+role;if(seen[pk])return;seen[pk]=1;
+      const role=isBeam&&!isSlab?'Beam':isSlab&&!isBeam?'Slab':isBeam?'Beam':'Slab';
+      const pk=p.itemNo+'|'+role;if(seen[pk])return;seen[pk]=1;
       bsItems.push({no:p.itemNo,role,grade:p.grade,qty:p.qty,unit:p.unit,current:beamSlabFloor(p,w)||'auto'})});
     /* TOTAL beam + slab qty per floor × grade (not per day) – this total drives the cube sample count via reqSamples(). */
     plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const f=beamSlabFloor(p,w);if(!f)return;
       const key=f+'|'+p.grade;const g=bsByFloor[key]??={floor:f,floorLabel:floorFullName(f),grade:p.grade,qty:0,unit:p.unit,parts:{}};
       g.qty+=p.qty;
-      const role=/\bslab\b/.test(((p.desc||'')+' '+(p.name||'')).toLowerCase())?'Slab':'Beam';
+      /* role: scan the item's DESCRIPTION only (not p.name, which now always starts with "Beam + Slab"). "Beam" wins if beam appears without slab; slab wins otherwise. */
+      const dd=(p.desc||'').toLowerCase();const hasBeam=/\bbeam(s)?\b/.test(dd)&&!/plinth\s*beam/.test(dd);const hasSlab=/\bslab(s)?\b/.test(dd);
+      const role=hasBeam&&!hasSlab?'Beam':hasSlab&&!hasBeam?'Slab':hasBeam?'Beam':'Slab';
       const pk=p.itemNo+'|'+role;
       g.parts[pk]??={no:p.itemNo,role,qty:0};g.parts[pk].qty+=p.qty})
   }catch(e){}
@@ -2537,8 +2553,17 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     M.querySelectorAll('[data-wk]').forEach(i=>{const v=num(i.value);if(v>0)w.dayAvg[i.dataset.wk]=v;else delete w.dayAvg[i.dataset.wk]});{const vv=num($('#setVar')?.value);if(vv!=null&&vv>=0)w.dayVar=Math.min(60,vv)}
     /* beam/slab per-item floor overrides */
     w.itemFloors??={};M.querySelectorAll('[data-floor]').forEach(s=>{const no=s.dataset.floor;const v=s.value;if(v==='auto')delete w.itemFloors[no];else w.itemFloors[no]=v});
+    /* clean up orphan "Beam + Slab <Floor>|cum" dayAvg keys and migrate their value to the new active key (e.g. All Floors → 1st Floor when user tags items to 1F) */
+    try{const activeWks=new Set(planMB(blocksFromEntries(w),w).map(p=>p.wk));
+      const orphans=Object.keys(w.dayAvg||{}).filter(k=>/^Beam \+ Slab /.test(k)&&!activeWks.has(k));
+      orphans.forEach(k=>{const val=w.dayAvg[k];
+        const target=[...activeWks].find(ak=>/^Beam \+ Slab /.test(ak)&&w.dayAvg[ak]==null);
+        if(target)w.dayAvg[target]=val;delete w.dayAvg[k]})}catch(e){}
     const fq={};M.querySelectorAll('[data-fq]').forEach(i=>{const v=num(i.value);if(v>0)fq[i.dataset.fq]=v});w.freq=fq;if(JSON.stringify(w.mix||{})!==mix0||JSON.stringify(w.dayAvg||{})+w.dayVar!==avg0)delete w.splitVer;persist();if(!quiet)toast('Settings saved')};
   $('#setGoP4').onclick=()=>go('cement4');
+  /* auto-apply when a floor dropdown changes OR a daily-rate / variation input blurs – no need to click "Save & apply" for these edits */
+  M.querySelectorAll('[data-floor]').forEach(s=>s.onchange=()=>$('#setSave').click());
+  M.querySelectorAll('[data-wk],#setVar').forEach(i=>i.onblur=()=>{if(i.value!==i.defaultValue)$('#setSave').click()});
   $('#setSave').onclick=()=>{const before={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{})};
     const b4={cem:rowsOf('cement4',w).filter(r=>r.src==='mbx').length,slump:rowsOf('slump',w).length,cube:rowsOf('cube3',w).length,sampling:rowsOf('sampling',w).length,aggTest:rowsOf('aggTest',w).length};
     save(true);
