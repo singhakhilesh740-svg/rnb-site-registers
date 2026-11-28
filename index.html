@@ -2463,15 +2463,21 @@ function renderCCS(){const w=W();ensureMbImported(w,()=>{if(view.reg==='ccs'&&W(
     await xlSave(wb,`Cement Consumption Statement - ${D.bill?.name||''} - ${w.name}`)}}
 
 /* ===================== ⚙ SETTING (har kaam ki) ===================== */
+/* Beam and Slab are now clubbed per floor ("Beam + Slab <Floor>|cum") so they are NOT in the default list – they are added automatically when an MB brings a beam/slab item and get one shared daily rate per floor. */
 const WK_DEF=[['Steel|kg','Steel (TMT)','steel tmt','kg'],['PCC / foundation|cum','PCC / foundation / footing','foundation footing','cum'],['Plinth beam|cum','Plinth beam','plinth beam','cum'],
- ['Column (up to plinth)|cum','Column (up to plinth)','column','cum'],['Column|cum','Column','column','cum'],['Beam|cum','Beam','beam','cum'],['Slab|cum','Slab','slab','cum'],['Staircase|cum','Staircase','stair','cum'],
+ ['Column (up to plinth)|cum','Column (up to plinth)','column','cum'],['Column|cum','Column','column','cum'],['Staircase|cum','Staircase','stair','cum'],
  ['Lintel|cum','Lintel','lintel','cum'],['Brick work (foundation)|cum','Brick work (foundation)','brick','cum'],['Brick work|cum','Brick work','brick','cum'],['Half brick masonry|sqm','Half brick masonry','half brick','sqm'],
  ['Plaster|sqm','Plaster','plaster','sqm'],['Flooring / tiles|sqm','Flooring / tiles','flooring','sqm'],['Other work|cum','Other cement work','x','cum']];
 const MIX_GR=['M10','M15','M20','M25','M30','M35','M40'];
 const MIX_F=[['cement','Cement','kg'],['flyash','Fly ash','kg'],['sand','Sand','kg'],['a20','Aggregate 20 mm','kg'],['a10','Aggregate 10 mm','kg'],['a40','Aggregate 40 mm','kg'],['water','Water','L'],['admixture','Admixture','kg'],['wc','w/c',''],['ref','Lab report / date','']];
 function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   const gr=[...new Set([...MIX_GR,...Object.keys(w.mix).filter(k=>/^M\d+$/.test(k))])].sort((a,b)=>+a.slice(1)-+b.slice(1));
+  /* migrate old "Beam|cum" / "Slab|cum" daily-rate settings to the new combined "Beam + Slab All Floors|cum" bucket (sum of beam and slab – user can tweak later). Drop the stale keys. */
+  const oldBeam=num(w.dayAvg['Beam|cum'])||0,oldSlab=num(w.dayAvg['Slab|cum'])||0;
+  if(oldBeam||oldSlab){const k='Beam + Slab All Floors|cum';if(w.dayAvg[k]==null)w.dayAvg[k]=oldBeam+oldSlab||oldBeam||oldSlab;delete w.dayAvg['Beam|cum'];delete w.dayAvg['Slab|cum']}
   const wks=[...WK_DEF];Object.keys(w.dayAvg).forEach(k=>{if(!wks.some(x=>x[0]===k)){const[n,u]=k.split('|');wks.push([k,n,n.toLowerCase(),u])}});
+  /* make sure every Beam+Slab floor bucket present in the current MB has its own row in the daily output table (user can pick its combined daily rate there). */
+  try{planMB(blocksFromEntries(w),w).filter(p=>p.date&&/^Beam \+ Slab /.test((p.name||'').split(' – ')[0])).forEach(p=>{if(!wks.some(x=>x[0]===p.wk)){const n=p.wk.split('|')[0];wks.push([p.wk,n,n.toLowerCase(),unitOf(p.unit)||p.unit])}})}catch(e){}
   const F=freqOf(w);
   /* MB per work-type: bill-wise, date-wise, item-wise – shown under each daily-output row so user can guess the daily rate */
   const dayMB={};const bsByFloor={};const bsItems=[];w.itemFloors??={};try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
