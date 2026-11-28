@@ -1506,13 +1506,39 @@ function steelEntries(plan){const out=[];let c=Date.now();
       Object.keys(p.dia).forEach(d=>{const v=last?Math.round(left[d]*1000)/1000:Math.round(p.dia[d]/1000*x.f*1000)/1000;left[d]-=v;if(DIAS.includes(+d))r['d'+d]=String(+v.toFixed(3))});out.push(r)})});
   return out}
 const slumpReq=desc=>/foundation|footing|mass concrete|1\s*:\s*[34]\s*:\s*[68]/i.test(desc)?'25-75':'50-100';
+/* Beam + slab of the SAME floor are cast together on the same day – so they share concrete, slump and cubes. This helper returns a non-empty floor label only for beam/slab items (plinth beam excluded, since it is cast with the plinth, not with a slab).
+   The floor label normalises common names (GF / 1F / 2F / 3F / TR / BS / PL) so "First Floor", "FF" and "1F" all bucket together. Items without any floor cue fall back to "all-floor" so a MB like "Beams For All Floor" + "Slab All floors" still combines. */
+function beamSlabFloor(p){const d=(p.desc||'').toLowerCase();const n=(p.name||'').toLowerCase();const t=d+' '+n;
+  /* staircase, lintel, chajja and waist slab are cast separately (not with the main floor beam+slab pour) */
+  if(/\b(staircase|stair\s*case|stair|waist\s*slab|lintel|chajja|coping|parapet)\b/.test(t))return '';
+  const isBeam=/\bbeam(s)?\b/.test(t)&&!/plinth\s*beam/.test(t);const isSlab=/\bslab(s)?\b/.test(t);
+  if(!(isBeam||isSlab))return '';
+  const m=t.match(/\b(ground\s*floor|first\s*floor|second\s*floor|third\s*floor|fourth\s*floor|fifth\s*floor|terrace|basement|plinth\s*level|roof|\bgf\b|\bff\b|\b1\s*st\s*floor\b|\b2\s*nd\s*floor\b|\b3\s*rd\s*floor\b|\b1f\b|\b2f\b|\b3f\b|\b4f\b)/i);
+  if(!m)return 'all-floor';
+  const w=m[0].toUpperCase().replace(/\s+/g,'');
+  const map={'GROUNDFLOOR':'GF','GF':'GF','FIRSTFLOOR':'1F','1STFLOOR':'1F','FF':'1F','1F':'1F','SECONDFLOOR':'2F','2NDFLOOR':'2F','2F':'2F','THIRDFLOOR':'3F','3RDFLOOR':'3F','3F':'3F','FOURTHFLOOR':'4F','4F':'4F','FIFTHFLOOR':'5F','TERRACE':'TR','ROOF':'TR','BASEMENT':'BS','PLINTHLEVEL':'PL'};
+  return map[w]||w}
+/* beam+slab daily cast grouping, used by cubes, slumps and the Settings daily-output display.
+   key = date | grade | floor label (empty floor ⇒ unique per item so other items stay separate). */
+function bsGroups(plan){const groups={};
+  plan.filter(p=>p.use&&p.kind==='conc').forEach(p=>splitDays(p).forEach(x=>{const f=beamSlabFloor(p);
+    const k=f?x.d+'|'+p.grade+'|'+f:x.d+'|'+p.grade+'|__'+p.itemNo;
+    const g=groups[k]??={date:x.d,grade:p.grade,floor:f,qty:0,parts:[]};g.qty+=x.q;g.parts.push({p,q:x.q})}));
+  return Object.values(groups)}
 function slumpEntries(plan){const out=[];let c=Date.now();
-  plan.filter(p=>p.use&&p.kind==='conc').forEach(p=>splitDays(p).forEach(x=>out.push({id:uid(),_c:c++,date:x.d,grade:GRADES.includes(p.grade)?p.grade:'',structure:`${p.name.split(' – ')[0]} (Item ${p.itemNo}) – ${fmt(x.q,2)} ${p.unit}`,req:slumpReq(p.desc),remarks:`From ${mbRef(p)} – enter slump measured at site`,src:'mbx'})));
+  bsGroups(plan).forEach(g=>{const combined=g.parts.length>1;const main=g.parts[0].p;
+    const label=g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}) ${fmt(x.q,2)} ${x.p.unit}`).join(' + ');
+    out.push({id:uid(),_c:c++,date:g.date,grade:GRADES.includes(g.grade)?g.grade:'',
+      structure:`${label}${combined?` (${g.floor||'same floor'} beam + slab cast together, total ${fmt(g.qty,2)} ${main.unit})`:''}`,
+      req:slumpReq(main.desc),remarks:combined?`${g.floor||'same floor'} beam + slab cast on ${fdate(g.date)} – enter slump measured at site`:`From ${mbRef(main)} – enter slump measured at site`,src:'mbx'})});
   return out}
 function cubeEntries(plan){const out=[];let c=Date.now();
-  plan.filter(p=>p.use&&p.kind==='conc'&&fck(p.grade)).forEach(p=>splitDays(p).forEach(x=>{const n=Math.max(1,reqSamples(x.q));
-    for(let k=1;k<=n;k++)out.push({id:uid(),_c:c++,date:x.d,grade:p.grade,mark:`${p.name.split(' – ')[0]} (Item ${p.itemNo})${n>1?` – Set ${k}/${n}`:''}`,
-      qty:k===1?String(x.q):'',setN:k,setTot:n,cubesN:'6',cubeSize:'15 સે.મી.',remarks:`From ${mbRef(p)} – Set ${k} of ${n}; enter readings from lab report`,src:'mbx'})}));
+  bsGroups(plan).filter(g=>fck(g.grade)).forEach(g=>{const n=Math.max(1,reqSamples(g.qty));const combined=g.parts.length>1;const main=g.parts[0].p;
+    const label=combined?g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}) ${fmt(x.q,2)}`).join(' + '):`${main.name.split(' – ')[0]} (Item ${main.itemNo})`;
+    for(let k=1;k<=n;k++)out.push({id:uid(),_c:c++,date:g.date,grade:g.grade,
+      mark:`${label}${combined?' ('+(g.floor||'same floor')+' beam + slab)':''}${n>1?` – Set ${k}/${n}`:''}`,
+      qty:k===1?String(+g.qty.toFixed(2)):'',setN:k,setTot:n,cubesN:'6',cubeSize:'15 સે.મી.',
+      remarks:`${combined?`${g.floor||'same floor'} beam + slab (combined ${fmt(g.qty,2)} ${main.unit}) cast on ${fdate(g.date)}`:`From ${mbRef(main)}`} – Set ${k} of ${n}; enter readings from lab report`,src:'mbx'})});
   return out}
 /* ---------- MB se baaki registers (sirf MB ke data se: tarikh, item, jaththo; test results kabhi nahi) ---------- */
 /* testing frequency – defaults as per CPWD Specifications 2019 (Vol. 1) / IS 456; editable in Settings */
@@ -2435,7 +2461,13 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   const wks=[...WK_DEF];Object.keys(w.dayAvg).forEach(k=>{if(!wks.some(x=>x[0]===k)){const[n,u]=k.split('|');wks.push([k,n,n.toLowerCase(),u])}});
   const F=freqOf(w);
   /* MB per work-type: bill-wise, date-wise, item-wise – shown under each daily-output row so user can guess the daily rate */
-  const dayMB={};try{const bl=blocksFromEntries(w);planMB(bl,w).filter(p=>p.date&&p.kind!=='other').forEach(p=>{(dayMB[p.wk]??=[]).push({bill:p.bill||'RA bill',date:p.date,itemNo:p.itemNo,qty:p.kind==='steel'?Math.round(p.qty)/1000:p.qty,unit:unitOf(p.unit)||p.unit})});Object.values(dayMB).forEach(a=>a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(parseFloat(x.itemNo)||0)-(parseFloat(y.itemNo)||0)))}catch(e){}
+  const dayMB={};const bsCombined=[];try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
+    plan.filter(p=>p.date&&p.kind!=='other').forEach(p=>{(dayMB[p.wk]??=[]).push({bill:p.bill||'RA bill',date:p.date,itemNo:p.itemNo,qty:p.kind==='steel'?Math.round(p.qty)/1000:p.qty,unit:unitOf(p.unit)||p.unit})});
+    Object.values(dayMB).forEach(a=>a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(parseFloat(x.itemNo)||0)-(parseFloat(y.itemNo)||0)));
+    /* beam + slab of the same floor cast together on the same day – the combined daily qty that drives the cube / slump counts */
+    bsGroups(plan).filter(g=>g.parts.length>1&&fck(g.grade)).forEach(g=>{bsCombined.push({date:g.date,grade:g.grade,floor:g.floor||'same floor',qty:g.qty,unit:g.parts[0].p.unit,parts:g.parts.map(x=>({no:x.p.itemNo,name:x.p.name.split(' – ')[0],qty:x.q})),cubes:Math.max(1,reqSamples(g.qty))})});
+    bsCombined.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0)
+  }catch(e){}
   $('#main').innerHTML=`<div class="sheethead"><div><h2>⚙ Settings – this work</h2><div class="sub">${esc(w.name)}</div></div>
     <div class="actions"><button class="btn" id="setGoP4" title="Open Cement Patrak-4 to see the impact">Open Patrak-4</button><button class="btn primary" id="setSave" title="Save and regenerate the registers from the MB using these values">Save &amp; apply</button></div></div>
    <div class="list"><h3>1. Controlled concrete – mix design (per cum)</h3><div style="padding:12px 16px">
@@ -2452,7 +2484,12 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     ${wks.map(([k,n,d,u])=>{const mb=dayMB[k];const total=mb?mb.reduce((a,x)=>a+x.qty,0):0;
       const info=mb&&mb.length?`<div class="note" style="margin-top:4px;font-size:12px;line-height:1.5"><b>${mb.length} MB entries</b> (total ${fmt(total,2)} ${esc(u)}): ${mb.map(x=>`${esc(x.bill)} ${fdate(x.date)} <b>Item ${esc(x.itemNo)}: ${fmt(x.qty,2)}</b>`).join(' · ')}</div>`:'<div class="note" style="margin-top:4px;font-size:12px;opacity:.65">No MB entries for this work yet.</div>';
       return `<tr><td style="min-width:260px">${esc(n)}${info}</td><td><input data-wk="${esc(k)}" value="${w.dayAvg[k]??''}" placeholder="${dayRate(d,u==='kg'?'kg':'')}" inputmode="decimal" style="width:110px"></td><td>${esc(u)}/day</td><td class="n">${dayRate(d,u==='kg'?'kg':'')}</td></tr>`}).join('')}
-    </tbody></table></div></div></div>
+    </tbody></table></div>
+    ${bsCombined.length?`<div style="margin-top:14px"><p class="note" style="margin:0 0 6px 0"><b>Beam + slab cast together per floor</b> – beam and slab of the same floor share one concrete batch, so their daily cast quantities are clubbed. The cube-sample count on the Concrete Cube register (Patrak-3) is decided from the <b>combined</b> daily quantity, not each item's own quantity.</p>
+      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Cast date</th><th>Floor</th><th>Grade</th><th>Items combined</th><th>Combined qty</th><th>Cube samples</th></tr></thead><tbody>
+      ${bsCombined.map(g=>`<tr><td>${fdate(g.date)}</td><td><b>${esc(g.floor)}</b></td><td>${esc(g.grade)}</td><td>${g.parts.map(x=>`Item ${esc(x.no)} ${esc(x.name)} <b>${fmt(x.qty,2)}</b>`).join(' + ')}</td><td class="n"><b>${fmt(g.qty,2)} ${esc(g.unit)}</b></td><td class="n"><b>${g.cubes}</b></td></tr>`).join('')}
+      </tbody></table></div></div>`:''}
+    </div></div>
    <div class="list"><h3>3. Testing frequency</h3><div style="padding:12px 16px"><div class="mbxg">${Object.keys(FREQ_DEF).map(k=>`<label class="chk" style="display:flex;gap:8px;align-items:center">${FREQ_L[k].split('__')[0]}<input data-fq="${k}" value="${F[k]}" inputmode="numeric" style="width:90px;padding:5px 8px;border:1px solid var(--rule-strong);border-radius:6px">${FREQ_L[k].split('__')[1]}</label>`).join('')}</div></div></div>
    <p class="note">After clicking <b>Save</b>, the registers (Cement Patrak-4, Patrak-1, slump, cube, sampling and Material Planning) are regenerated automatically from the MB with the new values. Open the register you want to check – the impact is already in it.</p>`;
   const M=$('#main');
