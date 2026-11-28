@@ -1341,7 +1341,38 @@ function fxDate(c,row){let f='';try{f=c.formula||c.value?.formula||''}catch(e){}
 function isoD(d){return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)}
 const isDateTxt=a=>typeof a==='string'&&/^\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}$/.test(a.trim());
 async function parseMBExcel(file){if(typeof ExcelJS==='undefined')throw new Error('The Excel library could not be loaded (internet connection required).');
-  const wb=new ExcelJS.Workbook();await wb.xlsx.load(await file.arrayBuffer());return parseMBWorkbook(wb)}
+  const wb=new ExcelJS.Workbook();await wb.xlsx.load(await file.arrayBuffer());const r=parseMBWorkbook(wb);r.header=extractMBHeader(wb,r.ws);return r}
+/* scan the MB (and all sheets) for "Division :- ...", "Name of Work :- ...", "Name of Agency :- ...", "Agreement No :- ..." pairs printed in the MB headers. Values come from the same cell (after ":-"), the next cell on the row, or (for merged labels) the cell below the label. */
+function extractMBHeader(wb,ws){const out={division:'',subDivision:'',nameOfWork:'',agency:'',agreementNo:''};
+  /* \b word boundary stops "Division" matching inside "Divisional"; require a ":" or "-" when there's no capture, so we only hit real labels */
+  const LAB=[[/^\s*division\s*[:\-]+\s*$/i,'division'],[/^\s*division\b\s*[:\-]+\s*(.+)$/i,'division',1],
+             [/^\s*sub[-\s]?division\s*[:\-]*\s*$/i,'subDivision'],[/^\s*sub[-\s]?division\b\s*[:\-]+\s*(.+)$/i,'subDivision',1],
+             [/^\s*name\s*of\s*work\s*[:\-]*\s*$/i,'nameOfWork'],[/^\s*name\s*of\s*work\b\s*[:\-]+\s*(.+)$/i,'nameOfWork',1],
+             [/^\s*name\s*of\s*agency\s*[:\-]*\s*$/i,'agency'],[/^\s*name\s*of\s*agency\b\s*[:\-]+\s*(.+)$/i,'agency',1],[/^\s*agency\s*[:\-]+\s*$/i,'agency'],[/^\s*agency\b\s*[:\-]+\s*(.+)$/i,'agency',1],[/^\s*contractor\s*[:\-]*\s*$/i,'agency'],[/^\s*contractor\b\s*[:\-]+\s*(.+)$/i,'agency',1],
+             [/^\s*agreement\s*no\.?\s*[:\-]*\s*$/i,'agreementNo'],[/^\s*agreement\s*no\.?\b\s*[:\-]+\s*(.+)$/i,'agreementNo',1]];
+  /* a text that is just one of the labels (any form) is NOT a value – used to reject "Name of Work" as the value of "Name of Work" */
+  const isLabel=t=>LAB.some(([rx])=>rx.test(t));
+  /* noise / signature / page-header fragments that are never real values */
+  const BAD=/^(name\s*(&|and)\s*signature|signature\s*of|dy\.?\s*ex\.?\s*engg|executive\s*engineer|measurement\s*for\s*record|measurement\s*book|running\s*(account\s*)?bill|r\.?a\.?\s*bill|cmb\s*no|page\s*no|dated|computer[ia]zed\s*mesurement|measured\s*by|checked\s*by|date\s*:?$)/i;
+  const clean=s=>String(s==null?'':typeof s==='object'&&!s.getTime?(s.result||s.text||s.richText?.map(r=>r.text).join('')||''):s).replace(/\s+/g,' ').trim();
+  const okVal=v=>v&&!/^[\s:\-]+$/.test(v)&&v.length>2&&!isLabel(v)&&!BAD.test(v);
+  const list=ws?[ws,...wb.worksheets.filter(s=>s!==ws&&s.state!=='hidden')]:wb.worksheets.filter(s=>s.state!=='hidden');
+  for(const w of list){const cache={};w.eachRow({includeEmpty:false},(row,rn)=>{if(rn>120&&Object.values(out).every(Boolean))return;row.eachCell({includeEmpty:false},(c,cn)=>{cache[rn+','+cn]=clean(c.value)})});
+    Object.entries(cache).forEach(([k,v])=>{if(!v)return;const [rn,cn]=k.split(',').map(Number);
+      for(const [rx,fld,g] of LAB){const m=rx.exec(v);if(!m)continue;if(out[fld]&&out[fld].length>=5)break;
+        let val=g?clean(m[g]):'';
+        if(!val){
+          /* scan the whole row to the right for the first substantial, non-label, non-noise cell (real MBs often have "<label> | | : | <value>" with blanks between) */
+          for(let kx=cn+1;kx<=cn+25;kx++){const v2=cache[rn+','+kx];if(!v2)continue;if(/^[\s:\-]+$/.test(v2))continue;if(okVal(v2)){val=v2;break}else break}
+          if(!val){const below=cache[(rn+1)+','+cn];if(okVal(below))val=below}
+        }
+        if(okVal(val))out[fld]=val;break}});
+    if(Object.values(out).every(Boolean))break}
+  return out}
+/* apply the header pulled from an MB to the current work's fields — only fills empty fields; never overwrites user-entered values. Returns a list of what changed, for undo + chat display. */
+function applyMBHeader(w,h){if(!h)return [];const changes=[];const set=(k,v,label)=>{v=String(v||'').trim();if(!v)return;const cur=String(w[k]||'').trim();if(cur)return;w[k]=v;changes.push({k,label,val:v})};
+  set('name',h.nameOfWork,'Name of Work');set('agency',h.agency,'Name of Agency');set('agreementNo',h.agreementNo,'Agreement No.');set('division',h.division,'Division');set('subdivision',h.subDivision,'Sub Division');
+  return changes}
 /* build a synthetic ExcelJS workbook + "MB" sheet from AI-extracted MB blocks (used for PDF / image MBs so downstream code works unchanged).
    Layout mirrors entriesFromGrid's expectations: col A = date, col B = "Item No. X" header / description, col C = "N mm" for steel dia lines, col D..H (indices 3..7) = N1 N2 L B D, a row with "Total" then value then unit, and "Page No. <n>" text so pages are detected. */
 function buildMBWbFromBlocks(bill,blocks){if(typeof ExcelJS==='undefined')throw new Error('The Excel library could not be loaded (internet connection required).');
@@ -1399,6 +1430,7 @@ async function parseMBPdf(file,aiCall,note){
 - For steel items, give dia-wise total WEIGHT IN KG (sum of all sub-measurements of that dia).
 - Dates as YYYY-MM-DD. If the page carries only a single date at the top, apply it to every block on that page.
 - bill: the bill name as written ("1st RA", "2nd RA", "Running Bill No. 1" …). Leave empty if not written.
+- header: the "Name of Work", "Name of Agency", "Agreement No.", "Division", "Sub Division" PRINTED ON THE MB PAGE HEADER (not inside item blocks). Copy them exactly as printed. Leave a field empty if it is not printed on the pages – do NOT invent.
 File name: ${file.name}${note?'\nUser note: '+note:''}`;
   const t=await aiCall({system:SYS_X,max:16000,messages:[{role:'user',content:[...blocks,{type:'text',text:prompt}]}]});
   const r=parseJSON(t);const d=r.data||r;const bill=String(d.bill||'').trim();const rawBlocks=Array.isArray(d.blocks)?d.blocks:[];
@@ -1410,7 +1442,8 @@ File name: ${file.name}${note?'\nUser note: '+note:''}`;
   /* carry the last known date forward, like parseMBWorkbook does */
   let last=null;clean.forEach(b=>{if(b.date)last=b.date;else if(last){b.date=last;b.inherited=true}});
   const wb=buildMBWbFromBlocks(bill,clean);const ws=wb.getWorksheet('MB');
-  return {sheet:ws.name,bill,blocks:clean,wb,ws}}
+  const header={division:String(d.header?.division||'').trim(),subDivision:String(d.header?.subDivision||'').trim(),nameOfWork:String(d.header?.nameOfWork||'').trim(),agency:String(d.header?.agency||'').trim(),agreementNo:String(d.header?.agreementNo||'').trim()};
+  return {sheet:ws.name,bill,blocks:clean,wb,ws,header}}
 function parseMBWorkbook(wb){
   /* sirf wo sheet jiske naam mein "MB" / "Measurement Book" ho; naam mein na ho to jiske andar "Measurement Book" likha ho. Baaki sheet ignore. */
   const MBRX=/(^|[^a-z])m\.?\s?b([^a-z]|$)|measurement\s*book/i;
@@ -2457,14 +2490,16 @@ function dropZone(el,onFiles){if(!el||el._dz)return;el._dz=1;let n=0;
   el.addEventListener('dragover',e=>{if(e.dataTransfer?.types?.includes('Files'))e.preventDefault()});
   el.addEventListener('dragleave',()=>{if(--n<=0){n=0;el.classList.remove('dropping')}});
   el.addEventListener('drop',e=>{e.preventDefault();n=0;el.classList.remove('dropping');const fs=[...(e.dataTransfer?.files||[])];if(fs.length)onFiles(fs)})}
-async function saveMbFiles(fs){let ok=0;for(const f of fs){
+async function saveMbFiles(fs){let ok=0;const w=W();const hdrAll=[];for(const f of fs){
     const isXlsx=/\.xlsx$/i.test(f.name);const isPdfImg=/\.pdf$/i.test(f.name)||/\.(png|jpg|jpeg|webp)$/i.test(f.name);
     if(!isXlsx&&!isPdfImg){toast(f.name+': only .xlsx, .pdf or image files are supported');continue}
     try{let r;
       if(isXlsx){r=await parseMBExcel(f)}
       else{if(!aiReady())throw new Error(!user?'Please sign in – a PDF / image MB needs the assistant.':'A PDF / image MB needs the assistant, which is not enabled yet for your account.');r=await parseMBPdf(f,callAI,'')}
-      const m=await saveMbUpload(f.name,r);ok++;toast(`${m.bill||f.name} saved${m.replaced?' (replaced earlier copy)':''}`)
+      const m=await saveMbUpload(f.name,r);ok++;const hdr=applyMBHeader(w,r.header);if(hdr.length){hdrAll.push(...hdr);persist()}
+      toast(`${m.bill||f.name} saved${m.replaced?' (replaced earlier copy)':''}${hdr.length?` · ${hdr.length} work detail${hdr.length===1?'':'s'} filled`:''}`)
     }catch(e){toast(f.name+': '+e.message,5000)}}
+  if(hdrAll.length)toast(`Work details filled from MB header: ${[...new Set(hdrAll.map(x=>x.label))].join(', ')}`,6000);
   if(view.reg==='mbup')render();return ok}
 function openMbImport(){const inp=document.createElement('input');inp.type='file';inp.accept='.xlsx,.pdf,.png,.jpg,.jpeg,.webp';
   inp.multiple=true;inp.onchange=async()=>{const fs=[...inp.files];if(!fs.length)return;const ok=await saveMbFiles(fs);if(ok)openMbFillAll()};
@@ -2573,7 +2608,7 @@ const SCHEMA={
  cubelab:'{"lab":"GERI / name of lab","letterNo":"GERI letter / vide no.","letterDate":"YYYY-MM-DD","results":[{"grade":"M-20 / M-25 / M-30 ...","castDate":"date of casting YYYY-MM-DD","testDate":"actual date of testing YYYY-MM-DD","age":28,"ageDays":28,"specimens":3,"nMm2":[0,0,0],"avgNMm2":0,"labNo":"GERI lab no.","identificationMark":"identification mark on cube"}]}',
  cementbill:'{"invoices":[[{"date":"date cement was received, YYYY-MM-DD","billNo":"bill / invoice number if any, else empty","challanNo":"challan no. if any","supplier":"dealer / supplier if any","manufacturer":"cement brand / company if any","type":"OPC / PPC / PSC if any","grade":"33 / 43 / 53 if any","bags":0,"mt":0,"weekNo":"","lotNo":"","vehicleNo":""}]}',
  steelbill:'{"invoices":[{"date":"invoice / delivery date YYYY-MM-DD","billNo":"","challanNo":"","supplier":"","manufacturer":"brand / mill","grade":"Fe 500D etc.","heatNo":"heat / cast numbers","vehicleNo":"","dia":{"8":0,"10":0,"12":0,"16":0,"20":0,"25":0,"32":0},"totalMT":0}]}',
- mb:'{"bill":"bill name as written e.g. 1st RA / Running Bill No. 1","blocks":[{"itemNo":"item number as printed e.g. 12 or 2A","date":"date of measurement YYYY-MM-DD","desc":"full item description as printed","total":0,"unit":"Cum / Sq.m. / Kg. / Rmt / Nos (as printed)","page":"MB page no.","dia":{"8":0,"10":0,"12":0,"16":0,"20":0,"25":0,"32":0}}]}',
+ mb:'{"bill":"bill name as written e.g. 1st RA / Running Bill No. 1","header":{"division":"R&B division printed on the header if any","subDivision":"R&B sub division if any","nameOfWork":"full name of work as printed on the MB header","agency":"name of agency / contractor as printed","agreementNo":"agreement no. as printed"},"blocks":[{"itemNo":"item number as printed e.g. 12 or 2A","date":"date of measurement YYYY-MM-DD","desc":"full item description as printed","total":0,"unit":"Cum / Sq.m. / Kg. / Rmt / Nos (as printed)","page":"MB page no.","dia":{"8":0,"10":0,"12":0,"16":0,"20":0,"25":0,"32":0}}]}',
  other:'{"summary":"one or two sentences describing the document"}'};
 const DETECT_PROMPT=`First identify what this document is. Choose exactly one type:
 - "ts": Technical Sanction (TS) letter
@@ -2641,7 +2676,7 @@ function applyFields(w,type,d){const c=mbOf(w).cover;const out=[];const set=(o,k
   return out}
 const mixKey=g=>{const x=String(g).toUpperCase().replace(/\s/g,'');const n=/M-?(\d+)/.exec(x);return n?'M'+(+n[1]>=100?+n[1]/10:+n[1]):String(g)};
 /* snapshot for Undo */
-const SNAP_KEYS=['name','agency','agreementNo','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix'];
+const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix'];
 const SNAP_REGS=['cement4','cement1','steel1','steel2','cementTest','mixDesign'];
 const snapW=w=>JSON.stringify({w:Object.fromEntries(SNAP_KEYS.map(k=>[k,w[k]===undefined?null:w[k]])),cover:mbOf(w).cover,regs:Object.fromEntries(SNAP_REGS.map(id=>[id,rowsOf(id,w)]))});
 function undoSnap(w,s){const o=JSON.parse(s);Object.entries(o.w).forEach(([k,v])=>{if(v===null)delete w[k];else w[k]=v});mbOf(w).cover=o.cover;if(o.regs){state.data[w.id]??={};Object.entries(o.regs).forEach(([id,rows])=>{state.data[w.id][id]=rows;persist(id)})}persist()}
@@ -2769,9 +2804,11 @@ async function sendChat(){const w=W();const fs=[...(chat.files||[])];const text=
   for(const f of fs){
     /* 1. Measurement Book workbook? (read locally, no AI needed) */
     const r=await isMBWorkbook(f);
-    if(r){try{const m=await saveMbUpload(f.name,r);mbDone++;const pl=planMB(r.blocks);const c=k=>pl.filter(p=>p.kind===k).length;const ii=m.importInfo||{};
-        chat.msgs.push({role:'bot',html:`<b>${esc(f.name)}</b> – detected as <b>Measurement Book</b> (${esc(m.bill||'RA bill')}${m.pages?`, pages ${m.pages[0]}–${m.pages[1]}`:''})${m.replaced?' – replaced the earlier copy of this bill':''}.<br>Sheets: ${esc(r.sheet)}${r.absName?' + '+esc(r.absName):''} · ${r.blocks.length} items (concrete ${c('conc')}, steel ${c('steel')}, other cement work ${c('cem')}) → <b>${ii.count||0} measurements</b> added to MB → For Record (${esc(ii.bill||'')}).
-          ${ii.bad&&ii.bad.length?`<br><span class="chip warn">Differs from the MB totals: ${ii.bad.map(esc).join('; ')}</span>`:' <span class="chip ok">Totals match the MB</span>'}${ii.dup&&ii.dup.length?`<br><span class="chip bad">Check: ${ii.dup.map(esc).join('; ')}</span>`:''} <button class="btn small" data-gomb="${m.billId}">View / edit</button>`})}
+    if(r){try{const snap=snapW(w);const m=await saveMbUpload(f.name,r);mbDone++;const pl=planMB(r.blocks);const c=k=>pl.filter(p=>p.kind===k).length;const ii=m.importInfo||{};
+        const hdr=applyMBHeader(w,r.header);if(hdr.length)persist();
+        const idx=chat.msgs.length;
+        chat.msgs.push({role:'bot',snap:hdr.length?snap:null,html:`<b>${esc(f.name)}</b> – detected as <b>Measurement Book</b> (${esc(m.bill||'RA bill')}${m.pages?`, pages ${m.pages[0]}–${m.pages[1]}`:''})${m.replaced?' – replaced the earlier copy of this bill':''}.<br>Sheets: ${esc(r.sheet)}${r.absName?' + '+esc(r.absName):''} · ${r.blocks.length} items (concrete ${c('conc')}, steel ${c('steel')}, other cement work ${c('cem')}) → <b>${ii.count||0} measurements</b> added to MB → For Record (${esc(ii.bill||'')}).
+          ${ii.bad&&ii.bad.length?`<br><span class="chip warn">Differs from the MB totals: ${ii.bad.map(esc).join('; ')}</span>`:' <span class="chip ok">Totals match the MB</span>'}${ii.dup&&ii.dup.length?`<br><span class="chip bad">Check: ${ii.dup.map(esc).join('; ')}</span>`:''}${hdr.length?`<br><span class="chip ok">Work details filled from the MB header:</span> <ul style="margin:4px 0 0 18px">${hdr.map(x=>`<li>${esc(x.label)}: <b>${esc(x.val)}</b></li>`).join('')}</ul>`:''} <button class="btn small" data-gomb="${m.billId}">View / edit</button>${hdr.length?` <button class="btn small" data-undo="${idx}">Undo</button>`:''}`})}
       catch(e){chat.msgs.push({role:'bot',text:`${f.name}: ${e.message}`})}
       renderChat();continue}
     /* 2. any other document → AI detects type and extracts */
@@ -2779,9 +2816,10 @@ async function sendChat(){const w=W();const fs=[...(chat.files||[])];const text=
     /* 2a. PDF / image whose name hints at an MB – try the dedicated MB extraction first so it works even when the generic classifier calls it "other" */
     const isPdfOrImg=/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name)||/^image\//.test(f.type)||/\.(png|jpg|jpeg|webp)$/i.test(f.name);
     if(isPdfOrImg&&looksLikeMB(f.name,text)){
-      try{const r=await parseMBPdf(f,callAI,text);const m=await saveMbUpload(f.name,r);mbDone++;
+      try{const snap=snapW(w);const r=await parseMBPdf(f,callAI,text);const m=await saveMbUpload(f.name,r);mbDone++;
         const pl=planMB(r.blocks);const c=k=>pl.filter(p=>p.kind===k).length;const ii=m.importInfo||{};
-        chat.msgs.push({role:'bot',html:`<b>${esc(f.name)}</b> – detected as <b>Measurement Book (PDF)</b> (${esc(m.bill||'RA bill')}${m.pages?`, pages ${m.pages[0]}–${m.pages[1]}`:''})${m.replaced?' – replaced the earlier copy of this bill':''}.<br>${r.blocks.length} items (concrete ${c('conc')}, steel ${c('steel')}, other cement work ${c('cem')}) → <b>${ii.count||0} measurements</b> added to MB → For Record (${esc(ii.bill||'')}). <span class="chip warn">Read from PDF by the assistant – please verify quantities in <b>MB → For Record</b></span>${ii.bad&&ii.bad.length?`<br><span class="chip warn">Differs from the printed totals: ${ii.bad.map(esc).join('; ')}</span>`:''}${ii.dup&&ii.dup.length?`<br><span class="chip bad">Check: ${ii.dup.map(esc).join('; ')}</span>`:''} <button class="btn small" data-gomb="${m.billId}">View / edit</button>`});renderChat();continue}
+        const hdr=applyMBHeader(w,r.header);if(hdr.length)persist();const idx=chat.msgs.length;
+        chat.msgs.push({role:'bot',snap:hdr.length?snap:null,html:`<b>${esc(f.name)}</b> – detected as <b>Measurement Book (PDF)</b> (${esc(m.bill||'RA bill')}${m.pages?`, pages ${m.pages[0]}–${m.pages[1]}`:''})${m.replaced?' – replaced the earlier copy of this bill':''}.<br>${r.blocks.length} items (concrete ${c('conc')}, steel ${c('steel')}, other cement work ${c('cem')}) → <b>${ii.count||0} measurements</b> added to MB → For Record (${esc(ii.bill||'')}). <span class="chip warn">Read from PDF by the assistant – please verify quantities in <b>MB → For Record</b></span>${ii.bad&&ii.bad.length?`<br><span class="chip warn">Differs from the printed totals: ${ii.bad.map(esc).join('; ')}</span>`:''}${ii.dup&&ii.dup.length?`<br><span class="chip bad">Check: ${ii.dup.map(esc).join('; ')}</span>`:''}${hdr.length?`<br><span class="chip ok">Work details filled from the MB header:</span> <ul style="margin:4px 0 0 18px">${hdr.map(x=>`<li>${esc(x.label)}: <b>${esc(x.val)}</b></li>`).join('')}</ul>`:''} <button class="btn small" data-gomb="${m.billId}">View / edit</button>${hdr.length?` <button class="btn small" data-undo="${idx}">Undo</button>`:''}`});renderChat();continue}
       catch(e){/* fall through to generic classifier */}
     }
     try{const blocks=await fileToBlocks(f);
@@ -2789,9 +2827,10 @@ async function sendChat(){const w=W();const fs=[...(chat.files||[])];const text=
       let res=parseJSON(t);let type=DOCT[res.type]?res.type:'other';
       /* fallback: classifier returned "mb" for a PDF / image – process it via the PDF-MB path (re-asks the AI for a complete block list) */
       if(type==='mb'&&isPdfOrImg){
-        try{const r=await parseMBPdf(f,callAI,text);const m=await saveMbUpload(f.name,r);mbDone++;
+        try{const snap=snapW(w);const r=await parseMBPdf(f,callAI,text);const m=await saveMbUpload(f.name,r);mbDone++;
           const pl=planMB(r.blocks);const c=k=>pl.filter(p=>p.kind===k).length;const ii=m.importInfo||{};
-          chat.msgs.push({role:'bot',html:`<b>${esc(f.name)}</b> – detected as <b>Measurement Book (PDF)</b> (${esc(m.bill||'RA bill')}${m.pages?`, pages ${m.pages[0]}–${m.pages[1]}`:''})${m.replaced?' – replaced the earlier copy of this bill':''}.<br>${r.blocks.length} items (concrete ${c('conc')}, steel ${c('steel')}, other cement work ${c('cem')}) → <b>${ii.count||0} measurements</b> added to MB → For Record (${esc(ii.bill||'')}). <span class="chip warn">Read from PDF by the assistant – please verify quantities in <b>MB → For Record</b></span>${ii.bad&&ii.bad.length?`<br><span class="chip warn">Differs from the printed totals: ${ii.bad.map(esc).join('; ')}</span>`:''}${ii.dup&&ii.dup.length?`<br><span class="chip bad">Check: ${ii.dup.map(esc).join('; ')}</span>`:''} <button class="btn small" data-gomb="${m.billId}">View / edit</button>`});renderChat();continue}
+          const hdr=applyMBHeader(w,r.header);if(hdr.length)persist();const idx=chat.msgs.length;
+          chat.msgs.push({role:'bot',snap:hdr.length?snap:null,html:`<b>${esc(f.name)}</b> – detected as <b>Measurement Book (PDF)</b> (${esc(m.bill||'RA bill')}${m.pages?`, pages ${m.pages[0]}–${m.pages[1]}`:''})${m.replaced?' – replaced the earlier copy of this bill':''}.<br>${r.blocks.length} items (concrete ${c('conc')}, steel ${c('steel')}, other cement work ${c('cem')}) → <b>${ii.count||0} measurements</b> added to MB → For Record (${esc(ii.bill||'')}). <span class="chip warn">Read from PDF by the assistant – please verify quantities in <b>MB → For Record</b></span>${ii.bad&&ii.bad.length?`<br><span class="chip warn">Differs from the printed totals: ${ii.bad.map(esc).join('; ')}</span>`:''}${ii.dup&&ii.dup.length?`<br><span class="chip bad">Check: ${ii.dup.map(esc).join('; ')}</span>`:''}${hdr.length?`<br><span class="chip ok">Work details filled from the MB header:</span> <ul style="margin:4px 0 0 18px">${hdr.map(x=>`<li>${esc(x.label)}: <b>${esc(x.val)}</b></li>`).join('')}</ul>`:''} <button class="btn small" data-gomb="${m.billId}">View / edit</button>${hdr.length?` <button class="btn small" data-undo="${idx}">Undo</button>`:''}`});renderChat();continue}
         catch(e){chat.msgs.push({role:'bot',text:`${f.name}: detected as a Measurement Book but could not be read – ${e.message}`});renderChat();continue}
       }
       /* fallback: the name or note clearly says cement / steel incoming but it came back as "other" – force a receipt re-read */
