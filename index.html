@@ -1334,7 +1334,7 @@ function dayRate(desc,unit){const d=desc.toLowerCase();
 function floorFullName(code){return ({GF:'Ground Floor','1F':'1st Floor','2F':'2nd Floor','3F':'3rd Floor','4F':'4th Floor','5F':'5th Floor',TR:'Terrace',BS:'Basement',PL:'Plinth Level','all-floor':'All Floors'})[code]||code}
 function elemName(desc,unit,itemNo,w){const d=desc.toLowerCase();const g=(cemRule(desc,unit||'cum')||cemRule(desc,'sqm')||{}).lab||'';
   /* beam + slab of a floor are cast together, so they share one work-type bucket "Beam + Slab <Floor>". Non-floor beams (plinth beam) stay in their own bucket. The user's per-item floor override on w.itemFloors is honoured here. */
-  const bsFloor=beamSlabFloor({desc,name:'',itemNo},w);
+  const bsFloor='';/* beam/slab floor buckets no longer used – clubbing is done in the concrete cast chart */
   let e;
   if(bsFloor)e=`Beam + Slab ${floorFullName(bsFloor)}`;
   else e=/half brick/.test(d)?'Half brick masonry':/brick/.test(d)?(/in foundation|foundation and plinth/.test(d)?'Brick work (foundation)':'Brick work'):/plaster/.test(d)?'Plaster':/flooring|skirting|tile/.test(d)?'Flooring / tiles':
@@ -1486,7 +1486,7 @@ function planMB(blocks,w=W()){const plan=blocks.map((b,i)=>{const steel=/kg/i.te
   const kind=steel?'steel':ru?(ru.kind==='conc'?'conc':'cem'):'other';
   const name=steel?'Steel (TMT)':kind==='other'?'No cement content':elemName(b.desc,b.unit,b.itemNo,w);
   const castOver=w?.itemCastEndDate&&b.itemNo!=null?(w.itemCastEndDate[String(b.itemNo)+'|'+(b.date||'')]??w.itemCastEndDate[String(b.itemNo)]):null;
-  const p={i,kind,bill:b.bill||'',use:kind!=='other'&&!!b.date&&(!steel||!!b.dia),itemNo:b.itemNo,date:b.date,castEnd:/^\d{4}-\d{2}-\d{2}$/.test(castOver||'')?castOver:null,desc:b.desc,qty:b.total,unit:b.unit,page:b.page,dia:b.dia,
+  const p={i,kind,loc:b.loc||'',bill:b.bill||'',use:kind!=='other'&&!!b.date&&(!steel||!!b.dia),itemNo:b.itemNo,date:b.date,castEnd:/^\d{4}-\d{2}-\d{2}$/.test(castOver||'')?castOver:null,desc:b.desc,qty:b.total,unit:b.unit,page:b.page,dia:b.dia,
     grade:ru?.grade||null,lab:ru?.key||'',rlab:ru?.lab||'',src:ru?.src||'',ctrl:!!ru?.ctrl,agg:ru?.agg||{},name,per:ru?Math.round(ru.kg/50*100)/100:0};
   p.wk=wkKey(p);p.avg=num(w.dayAvg?.[p.wk])||dayRate(b.desc,b.unit);p.days=Math.max(1,Math.round(b.total/p.avg));return p});return applyCastGroups(expandPours(plan,w),w)}
 /* manual "cast together" groups: every MB entry in a group (key = item|MB date) is cast in full on ONE day – the group's date, or (if blank) the latest default cast day of its members. Cement register, slump and cube count then treat the group as one pour. */
@@ -1495,12 +1495,12 @@ function entryKey(p){return String(p.itemNo)+'|'+(p.date||'')}
    Settings → "Concrete cast chart" (default: one pour of the full quantity on the MB date). One plan row per pour. */
 const isISO=d=>/^\d{4}-\d{2}-\d{2}$/.test(d||'');
 function poursOf(p,w){const k=entryKey(p);const saved=w?.pours?.[k];
-  if(Array.isArray(saved)&&saved.length){let rest=+p.qty||0;const L=saved.map((x,i)=>{const last=i===saved.length-1;const q=last?Math.round(rest*1000)/1000:Math.max(0,Math.min(rest,+x.q||0));rest-=q;return {d:isISO(x.d)?x.d:p.date,q,g:x.g||''}});
+  if(Array.isArray(saved)&&saved.length){let rest=+p.qty||0;const L=saved.map((x,i)=>{const last=i===saved.length-1;const q=last?Math.round(rest*1000)/1000:Math.max(0,Math.min(rest,+x.q||0));rest-=q;return {d:isISO(x.d)?x.d:p.date,q,g:x.g||'',loc:x.loc||''}});
     return L.length>1?L.filter((x,i)=>x.q>0||i===L.length-1):L}
   const legacy=w?.itemCastEndDate?.[k]||w?.itemCastEndDate?.[String(p.itemNo)];
-  return [{d:isISO(legacy)?legacy:p.date,q:+p.qty||0,g:w?.entryGroup?.[k]||''}]}
+  return [{d:isISO(legacy)?legacy:p.date,q:+p.qty||0,g:w?.entryGroup?.[k]||'',loc:''}]}
 function expandPours(plan,w){const out=[];plan.forEach(p=>{if(p.kind!=='conc'||!p.date){out.push(p);return}
-  const ps=poursOf(p,w);ps.forEach((x,i)=>out.push({...p,qty:x.q,castEnd:x.d,pourDate:x.d,days:1,grp:x.g,pourIx:i,pourN:ps.length,mbQty:p.qty}))});return out}
+  const ps=poursOf(p,w);ps.forEach((x,i)=>out.push({...p,loc:x.loc||p.loc||'',mbLoc:p.loc||'',pourLoc:x.loc||'',qty:x.q,castEnd:x.d,pourDate:x.d,days:1,grp:x.g,pourIx:i,pourN:ps.length,mbQty:p.qty}))});return out}
 /* manual "cast together" groups (per pour): all pours of a group are cast on the group's date, or – if blank – the latest pour date of the group */
 function applyCastGroups(plan,w){const by={};plan.forEach(p=>{if(p.grp&&p.kind==='conc')(by[p.grp]??=[]).push(p)});
   Object.entries(by).forEach(([l,mem])=>{const gd=w?.castGroups?.[l]?.date;const d=isISO(gd)?gd:mem.map(p=>p.castEnd).filter(Boolean).sort().pop();if(d)mem.forEach(p=>{p.castEnd=d;p.days=1})});
@@ -1531,7 +1531,7 @@ function splitDays(p){const n0=Math.max(1,+p.days||1);
   return days.map((d,k)=>{const last=k===n-1;const q=last?Math.round(ql*100)/100:Math.round(p.qty*wt[k]/sw*100)/100;ql-=q;return {d,q,f:p.qty?q/p.qty:1/n}})}
 const mbRef=p=>`MB ${p.date?fdate(p.date):''}${p.page?' '+p.page:''}`;
 /* which pour an MB entry belongs to: a manual "cast together" group the user made (G<letter>) wins, else beam+slab of one floor (F<floor>), else '' (own row) */
-function castKey(p,w){if(p.grp)return 'G'+p.grp;const f=beamSlabFloor(p,w);return f?'F'+f:''}
+function castKey(p,w){return p.grp?'G'+p.grp:''}
 function castLabel(ck,w){if(!ck)return '';if(ck[0]==='G'){const l=ck.slice(1);return (w?.castGroups?.[l]?.name||'').trim()||`Cast group ${l}`}return `Beam + Slab ${floorFullName(ck.slice(1))}`}
 function cementEntries(plan,w){const out=[];let c=Date.now();
   /* step 1 – per-item per-day shares (same as before, so each item still splits across days) */
@@ -1544,14 +1544,14 @@ function cementEntries(plan,w){const out=[];let c=Date.now();
   Object.values(groups).forEach(g=>{const combined=g.parts.length>1;const main=g.parts[0].p;const totQ=g.parts.reduce((a,x)=>a+x.q,0);const totB=g.parts.reduce((a,x)=>a+x.bg,0);const unit=main.unit;
     const itemNo=combined?g.parts.map(x=>x.p.itemNo).join('+'):main.itemNo;
     const name=combined?`${castLabel(g.floor,w)} – ${main.lab||''}`.replace(/\s*–\s*$/,''):main.name;
-    const workQty=combined?`${g.parts.map(x=>`Item ${x.p.itemNo} ${fmt(x.q,2)}`).join(' + ')} = ${fmt(totQ,2)} ${unit}`:`${fmt(totQ,2)} ${unit}`;
+    const workQty=combined?`${g.parts.map(x=>`Item ${x.p.itemNo}${x.p.loc?' ('+x.p.loc+')':''} ${fmt(x.q,2)}`).join(' + ')} = ${fmt(totQ,2)} ${unit}`:`${fmt(totQ,2)} ${unit}`;
     const remarks=combined?`${castLabel(g.floor,w)} cast together on ${fdate(g.d)} (${main.src}: ${fmt(main.per*50,2)} kg/${unitOf(unit)})`:`From ${mbRef(main)} (${main.src}: ${fmt(main.per*50,2)} kg/${unitOf(unit)})`;
     out.push({id:uid(),_c:c++,date:g.d,itemNo,item:name,workQty,used:String(totB),remarks,src:'mbx',mq:totQ,mk:main.lab,mf:{u:unitOf(unit),cement:main.per*50,...main.agg}})});
   singles.forEach(e=>{const p=e.p;
-    out.push({id:uid(),_c:c++,date:e.d,itemNo:p.itemNo,item:p.name,workQty:`${fmt(e.q,2)} ${p.unit}`,used:String(e.bg),remarks:`From ${mbRef(p)} (${p.src}: ${fmt(p.per*50,2)} kg/${unitOf(p.unit)})`,src:'mbx',mq:e.q,mk:p.lab,mf:{u:unitOf(p.unit),cement:p.per*50,...p.agg}})});
+    out.push({id:uid(),_c:c++,date:e.d,itemNo:p.itemNo,item:p.name+(p.kind==='conc'&&p.loc?` – ${p.loc}`:''),workQty:`${fmt(e.q,2)} ${p.unit}`,used:String(e.bg),remarks:`From ${mbRef(p)} (${p.src}: ${fmt(p.per*50,2)} kg/${unitOf(p.unit)})`,src:'mbx',mq:e.q,mk:p.lab,mf:{u:unitOf(p.unit),cement:p.per*50,...p.agg}})});
   return out}
 function steelEntries(plan){const out=[];let c=Date.now();
-  plan.filter(p=>p.use&&p.kind==='steel'&&p.dia).forEach(p=>{const sp=splitDays(p);const left={};Object.keys(p.dia).forEach(d=>left[d]=Math.round(p.dia[d])/1000);
+  plan.filter(p=>p.use&&p.kind==='steel'&&p.dia).forEach(p=>{const sp=[{d:p.date,q:p.qty,f:1}];/* steel: exactly as per MB date, no split */const left={};Object.keys(p.dia).forEach(d=>left[d]=Math.round(p.dia[d])/1000);
     sp.forEach((x,k)=>{const last=k===sp.length-1;const r={id:uid(),_c:c++,date:x.d,item:`Item ${p.itemNo} – TMT steel${(/Fe[-\s]?\d+\s*D?/i.exec(p.desc||'')||[''])[0]?' '+(/Fe[-\s]?\d+\s*D?/i.exec(p.desc)[0]):''}`,remarks:`From ${mbRef(p)}`,src:'mbx'};
       Object.keys(p.dia).forEach(d=>{const v=last?Math.round(left[d]*1000)/1000:Math.round(p.dia[d]/1000*x.f*1000)/1000;left[d]-=v;if(DIAS.includes(+d))r['d'+d]=String(+v.toFixed(3))});out.push(r)})});
   return out}
@@ -1584,14 +1584,14 @@ function bsGroups(plan,w){const groups={};
   return Object.values(groups)}
 function slumpEntries(plan,w){const out=[];let c=Date.now();
   bsGroups(plan,w).forEach(g=>{const combined=g.parts.length>1;const main=g.parts[0].p;const fl=g.label||'same pour';
-    const label=g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}) ${fmt(x.q,2)} ${x.p.unit}`).join(' + ');
+    const label=g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}${x.p.loc?', '+x.p.loc:''}) ${fmt(x.q,2)} ${x.p.unit}`).join(' + ');
     out.push({id:uid(),_c:c++,date:g.date,grade:GRADES.includes(g.grade)?g.grade:'',
       structure:`${label}${combined?` (${fl} cast together, total ${fmt(g.qty,2)} ${main.unit})`:''}`,
       req:slumpReq(main.desc),remarks:combined?`${fl} cast on ${fdate(g.date)} – enter slump measured at site`:`From ${mbRef(main)} – enter slump measured at site`,src:'mbx'})});
   return out}
 function cubeEntries(plan,w){const out=[];let c=Date.now();
   bsGroups(plan,w).filter(g=>fck(g.grade)).forEach(g=>{const n=Math.max(1,reqSamples(g.qty));const combined=g.parts.length>1;const main=g.parts[0].p;const fl=g.label||'same pour';
-    const label=combined?g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}) ${fmt(x.q,2)}`).join(' + '):`${main.name.split(' – ')[0]} (Item ${main.itemNo})`;
+    const label=combined?g.parts.map(x=>`${x.p.name.split(' – ')[0]} (Item ${x.p.itemNo}${x.p.loc?', '+x.p.loc:''}) ${fmt(x.q,2)}`).join(' + '):`${main.name.split(' – ')[0]} (Item ${main.itemNo}${main.loc?', '+main.loc:''})`;
     for(let k=1;k<=n;k++)out.push({id:uid(),_c:c++,date:g.date,grade:g.grade,
       mark:`${label}${combined?' ('+fl+')':''}${n>1?` – Set ${k}/${n}`:''}`,
       qty:k===1?String(+g.qty.toFixed(2)):'',setN:k,setTot:n,cubesN:'6',cubeSize:'15 સે.મી.',
@@ -1963,10 +1963,13 @@ function importMbEntries(w,meta,sheets){const mb=mbOf(w);const b=billFor(w,meta.
   /* identical measurement repeated in the same bill → possible duplicate */
   const dup=[];const seen={};ents.forEach(e=>{const ec=entryCalc(w,e);const sig=e.itemNo+'|'+(ec.steel?JSON.stringify(ec.wt):String(ec.qty));if(!(ec.steel?ec.kg:ec.qty))return;if((e.lines||[]).length>2){if(seen[sig])dup.push(`Item ${e.itemNo}: same measurement on ${fdate(seen[sig].date)||'–'} and ${fdate(e.date)||'–'} (${fmt(entryCalc(w,e).steel?entryCalc(w,e).kg:entryCalc(w,e).qty,2)}) – possible duplicate`);else seen[sig]=e}});
   meta.check=bad;meta.dup=dup;persist();return {bill:b.name,count:ents.length,bad,dup}}
+/* where the work was done, from the MB lines of an entry: heading lines without numbers ("GF Column", "S2 ledge" …), else the first few member marks */
+function mbLoc(e){const L=(e.lines||[]).filter(l=>(l.desc||'').trim()&&!isAbsLine(l.desc));const heads=L.filter(l=>![l.n1,l.n2,l.L,l.B,l.D].some(v=>num(v)!=null)).map(l=>l.desc.trim());
+  const pick=heads.length?heads:L.slice(0,3).map(l=>l.desc.trim().replace(/\s*\[.*?\]\s*/g,' ').trim());const t=[...new Set(pick)].join(', ');return t.length>70?t.slice(0,68)+'…':t}
 function blocksFromEntries(w){const L=mbLayout(w);const bn=Object.fromEntries(mbOf(w).bills.map(b=>[b.id,b.name]));
   const firstD={};L.entries.forEach(e=>{if(e.date&&(!firstD[e.bill]||e.date<firstD[e.bill]))firstD[e.bill]=e.date});let lastAny=null;
   L.entries.forEach(e=>{if(e.date)lastAny=e.date;else{const d=firstD[e.bill]||lastAny;if(d){e.date=d;e.dateInherited=true}}});
-  return L.entries.filter(e=>e.date).map(e=>{const c=e._calc;const it=itemOf(w,e);const blk={itemNo:String(e.itemNo),date:e.date,desc:it.desc||e.desc||'',total:c.qty,unit:c.unit||e.unit||'',page:'P.No.'+e._page,bill:bn[e.bill]||'',inherited:!!e.dateInherited};
+  return L.entries.filter(e=>e.date).map(e=>{const c=e._calc;const it=itemOf(w,e);const blk={itemNo:String(e.itemNo),date:e.date,loc:mbLoc(e),desc:it.desc||e.desc||'',total:c.qty,unit:c.unit||e.unit||'',page:'P.No.'+e._page,bill:bn[e.bill]||'',inherited:!!e.dateInherited};
     if(c.steel){blk.dia={};MBDIAS.forEach(d=>{if(c.wt[d])blk.dia[d]=c.wt[d]});blk.total=c.kg;blk.unit='Kg.'}return blk}).filter(b=>b.total)}
 /* ===================== AAVAK PLANNING: kis din tak kitna maal chahiye ===================== */
 /* per cum (ya sqm) – kg; int nos. Mix design daalo to wahi lagega, warna ye andaaz */
@@ -2535,7 +2538,7 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   try{planMB(blocksFromEntries(w),w).filter(p=>p.date&&/^Beam \+ Slab /.test((p.name||'').split(' – ')[0])).forEach(p=>{if(!wks.some(x=>x[0]===p.wk)){const n=p.wk.split('|')[0];wks.push([p.wk,n,n.toLowerCase(),unitOf(p.unit)||p.unit])}})}catch(e){}
   const F=freqOf(w);
   /* concrete work types no longer use a daily average – they come from the concrete cast chart */
-  {let cw=new Set();try{planMB(blocksFromEntries(w),w).forEach(p=>{if(p.kind==='conc')cw.add(p.wk)})}catch(e){}const CR=/^(PCC \/ foundation|Plinth beam|Column|Staircase|Lintel|Beam \+ Slab|Beam\||Slab\|)/;for(let i=wks.length-1;i>=0;i--){if(cw.has(wks[i][0])||CR.test(wks[i][0]))wks.splice(i,1)}}
+  {let cw=new Set();try{planMB(blocksFromEntries(w),w).forEach(p=>{if(p.kind==='conc')cw.add(p.wk)})}catch(e){}const CR=/^(Steel\||PCC \/ foundation|Plinth beam|Column|Staircase|Lintel|Beam \+ Slab|Beam\||Slab\|)/;for(let i=wks.length-1;i>=0;i--){if(cw.has(wks[i][0])||CR.test(wks[i][0]))wks.splice(i,1)}}
   /* MB per work-type: bill-wise, date-wise, item-wise – shown under each daily-output row so user can guess the daily rate */
   const dayMB={};const bsByFloor={};const bsItems=[];const castItems=[];let grpRows=[];const GL='ABCDEFGH';w.itemFloors??={};w.itemCastEndDate??={};w.entryGroup??={};w.castGroups??={};try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
     plan.filter(p=>p.date&&p.kind!=='other').forEach(p=>{(dayMB[p.wk]??=[]).push({bill:p.bill||'RA bill',date:p.date,itemNo:p.itemNo,qty:p.kind==='steel'?Math.round(p.qty)/1000:p.qty,unit:unitOf(p.unit)||p.unit})});
@@ -2554,7 +2557,7 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     /* one row per MB entry (an item can be measured on several MB pages / dates, e.g. Column 04-09 and again 10-10) */
     const seenC={};plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const k=entryKey(p);
       const row=seenC[k]??=(castItems.push({key:k,no:p.itemNo,nameShort:(p.name||'').split(' – ')[0],grade:p.grade||'',qty:0,unit:p.unit,mbDate:p.date,page:p.page||'',pours:[]}),castItems[castItems.length-1]);
-      row.qty+=p.qty;row.pours.push({d:p.pourDate||p.date,q:p.qty,g:p.grp||'',eff:p.castEnd})});
+      row.qty+=p.qty;row.mbLoc=p.mbLoc||'';row.pours.push({d:p.pourDate||p.date,q:p.qty,g:p.grp||'',eff:p.castEnd,loc:p.pourLoc||''})});
     /* manual cast-together groups – members, combined qty, cube samples (per grade, on the combined qty) */
     grpRows=[...GL].map(l=>{const mem=plan.filter(p=>p.grp===l);if(!mem.length)return null;const byG={};mem.forEach(p=>{if(p.kind==='conc'&&fck(p.grade))byG[p.grade]=(byG[p.grade]||0)+p.qty});
       return {l,name:w.castGroups[l]?.name||'',date:w.castGroups[l]?.date||'',eff:mem[0].castEnd,mem:mem.map(p=>({no:p.itemNo,d:p.date,pd:p.pourDate,q:p.qty,u:p.unit,n:(p.name||'').split(' – ')[0],g:p.grade||''})),qty:mem.reduce((a,p)=>a+p.qty,0),byG,cubes:Object.values(byG).reduce((a,q)=>a+reqSamples(q),0)}}).filter(Boolean);
@@ -2587,18 +2590,9 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
       const info=mb&&mb.length?`<div class="note" style="margin-top:4px;font-size:12px;line-height:1.5"><b>${mb.length} MB entries</b> (total ${fmt(total,2)} ${esc(u)}): ${mb.map(x=>`${esc(x.bill)} ${fdate(x.date)} <b>Item ${esc(x.itemNo)}: ${fmt(x.qty,2)}</b>`).join(' · ')}</div>`:'<div class="note" style="margin-top:4px;font-size:12px;opacity:.65">No MB entries for this work yet.</div>';
       return `<tr><td style="min-width:260px">${esc(n)}${info}</td><td><input data-wk="${esc(k)}" value="${w.dayAvg[k]??''}" placeholder="${dayRate(d,u==='kg'?'kg':'')}" inputmode="decimal" style="width:110px"></td><td>${esc(u)}/day</td><td class="n">${dayRate(d,u==='kg'?'kg':'')}</td></tr>`}).join('')}
     </tbody></table></div>
-    ${bsItems.length?`<div style="margin-top:14px"><p class="note" style="margin:0 0 6px 0"><b>Beam + Slab combined by floor</b> – beam and slab of the same floor are cast together as one concrete batch, so the daily output above groups them under a single <b>"Beam + Slab &lt;Floor&gt;"</b> row. If the MB description doesn't name the floor (e.g. "BEAMS For All Floor"), pick the actual floor here. The cube sample count is decided from the <b>combined total</b> per floor (IS 456 – 1 sample up to 5 cum, 2 for 6–15, 3 for 16–30, 4 for 31–50, +1 per 50 cum thereafter).</p>
-      <p class="note" style="margin:6px 0"><b>1. Tag each beam / slab item with its floor</b> – pick "Do not club" to force an item to stay separate.</p>
-      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Item No.</th><th>Beam / Slab</th><th>Grade</th><th>MB qty</th><th>Floor</th></tr></thead><tbody>
-      ${bsItems.map(b=>`<tr><td><b>${esc(b.no)}</b></td><td>${esc(b.role)}</td><td>${esc(b.grade||'')}</td><td class="n">${fmt(b.qty,2)} ${esc(b.unit)}</td><td><select data-floor="${esc(b.no)}"><option value="auto" ${!w.itemFloors[b.no]?'selected':''}>Auto-detect (${esc(floorFullName(b.current==='auto'?'all-floor':b.current)||'none')})</option>${FLOOR_CODES.map(c=>`<option value="${c}" ${w.itemFloors[b.no]===c?'selected':''}>${esc(floorFullName(c))}</option>`).join('')}<option value="none" ${w.itemFloors[b.no]==='none'?'selected':''}>Do not club</option></select></td></tr>`).join('')}
-      </tbody></table></div>
-      ${bsRows.length?`<p class="note" style="margin:10px 0 6px"><b>2. Combined total per floor</b> (based on the mapping above) – this is what drives the cube sample count.</p>
-      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Floor pour</th><th>Grade</th><th>Items (MB)</th><th>Total qty</th><th>Cube samples</th></tr></thead><tbody>
-      ${bsRows.map(g=>`<tr><td><b>Beam + Slab ${esc(g.floorLabel)}</b></td><td>${esc(g.grade)}</td><td>${g.parts.map(x=>`Item ${esc(x.no)} ${esc(x.role)} <b>${fmt(x.qty,2)}</b>`).join(' + ')}</td><td class="n"><b>${fmt(g.qty,2)} ${esc(g.unit)}</b></td><td class="n"><b>${g.cubes}</b></td></tr>`).join('')}
-      </tbody></table></div>`:'<p class="note" style="margin:10px 0 0">No floors tagged yet – pick a floor above to see the combined total and cube samples.</p>'}</div>`:''}
-    ${castItems.length?`<div style="margin-top:14px"><h3 style="margin:0 0 6px;font-size:15px">Concrete cast chart (date-wise)</h3><p class="note" style="margin:0 0 6px 0">Cement Patrak-4, slump and cube registers for <b>concrete</b> are made from this chart (the daily-average split is not used for concrete). Each MB entry is cast on its MB date by default. If it was poured on more than one day, click <b>+ cast date</b> and enter the quantity for each date (the last date takes the rest). Pours made together on one day can be clubbed in a group – they then give one cement row, one slump entry and cube samples on the combined quantity.</p>
-      <div class="tablewrap"><table class="reg ln"><thead><tr><th>MB date / page</th><th>Item</th><th>Work type</th><th>Grade</th><th>MB qty</th><th>Cast date · qty · club</th></tr></thead><tbody>
-      ${castItems.map(c=>`<tr><td>${fdate(c.mbDate)}${c.page?`<div class="note">${esc(c.page)}</div>`:''}</td><td><b>${esc(c.no)}</b></td><td>${esc(c.nameShort)}</td><td>${esc(c.grade)}</td><td class="n">${fmt(c.qty,2)} ${esc(c.unit)}</td><td>${c.pours.map((x,ix)=>`<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0"><input type="date" data-pd="${esc(c.key)}|${ix}" value="${esc(x.d)}" style="width:145px">${c.pours.length>1?(ix<c.pours.length-1?`<input data-pq="${esc(c.key)}|${ix}" value="${+x.q.toFixed(3)}" inputmode="decimal" style="width:80px" title="quantity cast on this date">`:`<span class="note" style="min-width:80px">${fmt(x.q,2)} (rest)</span>`):`<span class="note" style="min-width:80px">${fmt(x.q,2)}</span>`}<select data-pg="${esc(c.key)}|${ix}" title="club with other pours cast together"><option value="">no club</option>${[...GL].map(l=>`<option value="${l}" ${x.g===l?'selected':''}>Group ${l}${w.castGroups[l]?.name?' – '+esc(w.castGroups[l].name):''}</option>`).join('')}</select>${x.g&&x.eff!==x.d?`<span class="note">→ ${fdate(x.eff)}</span>`:''}${c.pours.length>1?`<button type="button" class="btn small" data-pdel="${esc(c.key)}|${ix}" title="remove this cast date">×</button>`:''}</div>`).join('')}<button type="button" class="btn small" data-padd="${esc(c.key)}">+ cast date</button></td></tr>`).join('')}
+    ${castItems.length?`<div style="margin-top:14px"><h3 style="margin:0 0 6px;font-size:15px">Concrete cast chart (date-wise)</h3><p class="note" style="margin:0 0 6px 0">Cement Patrak-4, slump and cube registers for <b>concrete</b> are made from this chart (the daily-average split is not used for concrete). Each MB entry is cast on its MB date by default. Write <b>where</b> each pour was done (e.g. "GF columns C1–C55", "1st floor slab") – it is printed in the cement, slump and cube registers; blank = as written in the MB. If it was poured on more than one day, click <b>+ cast date</b> and enter the quantity for each date (the last date takes the rest). Pours made together on one day can be clubbed in a group – they then give one cement row, one slump entry and cube samples on the combined quantity.</p>
+      <div class="tablewrap"><table class="reg ln"><thead><tr><th>MB date / page</th><th>Item</th><th>Work type</th><th>Grade</th><th>MB qty</th><th>Cast date · where cast · qty · club</th></tr></thead><tbody>
+      ${castItems.map(c=>`<tr><td>${fdate(c.mbDate)}${c.page?`<div class="note">${esc(c.page)}</div>`:''}</td><td><b>${esc(c.no)}</b></td><td>${esc(c.nameShort)}</td><td>${esc(c.grade)}</td><td class="n">${fmt(c.qty,2)} ${esc(c.unit)}</td><td>${c.pours.map((x,ix)=>`<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0"><input type="date" data-pd="${esc(c.key)}|${ix}" value="${esc(x.d)}" style="width:145px"><input data-pl="${esc(c.key)}|${ix}" value="${esc(x.loc)}" placeholder="${esc(c.mbLoc||'where cast – e.g. GF columns')}" title="where the casting was done (blank = as written in MB)" style="width:210px">${c.pours.length>1?(ix<c.pours.length-1?`<input data-pq="${esc(c.key)}|${ix}" value="${+x.q.toFixed(3)}" inputmode="decimal" style="width:80px" title="quantity cast on this date">`:`<span class="note" style="min-width:80px">${fmt(x.q,2)} (rest)</span>`):`<span class="note" style="min-width:80px">${fmt(x.q,2)}</span>`}<select data-pg="${esc(c.key)}|${ix}" title="club with other pours cast together"><option value="">no club</option>${[...GL].map(l=>`<option value="${l}" ${x.g===l?'selected':''}>Group ${l}${w.castGroups[l]?.name?' – '+esc(w.castGroups[l].name):''}</option>`).join('')}</select>${x.g&&x.eff!==x.d?`<span class="note">→ ${fdate(x.eff)}</span>`:''}${c.pours.length>1?`<button type="button" class="btn small" data-pdel="${esc(c.key)}|${ix}" title="remove this cast date">×</button>`:''}</div>`).join('')}<button type="button" class="btn small" data-padd="${esc(c.key)}">+ cast date</button></td></tr>`).join('')}
       </tbody></table></div>
       <p class="note" style="margin:12px 0 6px"><b>Club groups</b> – every pour in a group is cast on the group's date (blank = latest pour date in the group).</p>
       ${grpRows.length?`<div class="tablewrap"><table class="reg ln"><thead><tr><th>Group</th><th>Name (optional)</th><th>Cast date</th><th>Entries clubbed</th><th>Total qty</th><th>Cube samples</th></tr></thead><tbody>
@@ -2619,8 +2613,9 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     w.pours??={};{const by={};M.querySelectorAll('[data-pd]').forEach(i=>{const [k,ix]=[i.dataset.pd.slice(0,i.dataset.pd.lastIndexOf('|')),+i.dataset.pd.split('|').pop()];(by[k]??=[])[ix]={d:(i.value||'').trim()}});
       M.querySelectorAll('[data-pq]').forEach(i=>{const k=i.dataset.pq.slice(0,i.dataset.pq.lastIndexOf('|'));const ix=+i.dataset.pq.split('|').pop();if(by[k]?.[ix])by[k][ix].q=num(i.value)||0});
       M.querySelectorAll('[data-pg]').forEach(i=>{const k=i.dataset.pg.slice(0,i.dataset.pg.lastIndexOf('|'));const ix=+i.dataset.pg.split('|').pop();if(by[k]?.[ix])by[k][ix].g=i.value||''});
+      M.querySelectorAll('[data-pl]').forEach(i=>{const k=i.dataset.pl.slice(0,i.dataset.pl.lastIndexOf('|'));const ix=+i.dataset.pl.split('|').pop();if(by[k]?.[ix])by[k][ix].loc=(i.value||'').trim()});
       Object.entries(by).forEach(([k,L])=>{L=L.filter(Boolean);const mbD=k.split('|')[1];delete w.itemCastEndDate?.[k];delete w.entryGroup?.[k];
-        if(L.length===1&&(!L[0].d||L[0].d===mbD)&&!L[0].g)delete w.pours[k];else w.pours[k]=L.map(x=>({d:x.d||mbD,q:x.q||0,g:x.g||''}))})}
+        if(L.length===1&&(!L[0].d||L[0].d===mbD)&&!L[0].g&&!L[0].loc)delete w.pours[k];else w.pours[k]=L.map(x=>({d:x.d||mbD,q:x.q||0,g:x.g||'',loc:x.loc||''}))})}
     /* manual cast-together groups */
     w.entryGroup??={};w.castGroups??={};M.querySelectorAll('[data-grp]').forEach(sel=>{const k=sel.dataset.grp;if(sel.value)w.entryGroup[k]=sel.value;else delete w.entryGroup[k]});
     M.querySelectorAll('[data-gname]').forEach(i=>{const l=i.dataset.gname;(w.castGroups[l]??={}).name=i.value.trim()});
@@ -2637,13 +2632,13 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   $('#setGoP4').onclick=()=>go('cement4');
   /* auto-apply when a floor dropdown or a cast date changes, OR a daily-rate / variation input blurs – no need to click "Save & apply" for these edits */
   M.querySelectorAll('[data-floor],[data-cast],[data-grp],[data-gdate],[data-pd],[data-pg]').forEach(s=>s.onchange=()=>$('#setSave').click());
-  M.querySelectorAll('[data-pq]').forEach(i=>i.onblur=()=>{if(i.value!==i.defaultValue)$('#setSave').click()});
+  M.querySelectorAll('[data-pq],[data-pl]').forEach(i=>i.onblur=()=>{if(i.value!==i.defaultValue)$('#setSave').click()});
   /* add / remove a cast date of an MB entry */
   const applyNow=()=>{delete w.splitVer;delete w.mbSig;P4CK.delete(w.id);persist();autoRefill(w);syncReceipts(w);autoOpening(w);render()};
-  const poursNow=k=>{const row=castItems.find(c=>c.key===k);return (w.pours?.[k]||row?.pours||[]).map(x=>({d:x.d,q:+x.q||0,g:x.g||''}))};
+  const poursNow=k=>{const row=castItems.find(c=>c.key===k);return (w.pours?.[k]||row?.pours||[]).map(x=>({d:x.d,q:+x.q||0,g:x.g||'',loc:x.loc||''}))};
   M.querySelectorAll('[data-padd]').forEach(b=>b.onclick=()=>{save(true);const k=b.dataset.padd;const L=poursNow(k);const last=L[L.length-1]||{d:k.split('|')[1],q:0,g:''};
     const tot=castItems.find(c=>c.key===k)?.qty||0;const before=L.slice(0,-1).reduce((a,x)=>a+x.q,0);const rest=Math.max(0,tot-before);
-    last.q=Math.round(rest/2*100)/100;L.push({d:last.d,q:0,g:''});w.pours[k]=L;applyNow()});
+    last.q=Math.round(rest/2*100)/100;L.push({d:last.d,q:0,g:'',loc:''});w.pours[k]=L;applyNow()});
   M.querySelectorAll('[data-pdel]').forEach(b=>b.onclick=()=>{save(true);const v=b.dataset.pdel;const k=v.slice(0,v.lastIndexOf('|'));const ix=+v.split('|').pop();const L=poursNow(k);L.splice(ix,1);
     if(L.length<=1&&(!L[0]||!L[0].g)&&(!L[0]||L[0].d===k.split('|')[1]))delete w.pours[k];else w.pours[k]=L;applyNow()});
   M.querySelectorAll('[data-gname]').forEach(i=>i.onblur=()=>{if(i.value!==i.defaultValue)$('#setSave').click()});
