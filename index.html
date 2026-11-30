@@ -1463,7 +1463,9 @@ function parseMBWorkbook(wb){
   /* date built by a formula like =P10&"/"&Q10&"/"&R10 without a cached result – rebuild it from the referenced cells */
   const fDate=(row)=>{const c=row.getCell(1);const f=c.value&&typeof c.value==='object'&&c.value.formula;if(!f)return null;const m=/([A-Z]{1,2})\d+\s*&\s*"\/"\s*&\s*([A-Z]{1,2})\d+\s*&\s*"\/"\s*&\s*([A-Z]{1,2})\d+/.exec(f);if(!m)return null;
     const g=k=>num(xv(row.getCell([...k].reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0))));const d=g(m[1]),mo=g(m[2]),y=g(m[3]);return d&&mo&&y?`${d}/${mo}/${y}`:null};
-  ws.eachRow({includeEmpty:false},row=>{let a=xv(row.getCell(1));const b=xv(row.getCell(2));if(a==null||(a instanceof Date&&isNaN(a))||a==='')a=fxDate(row.getCell(1),row)??a;
+  let inAbs=false;
+  ws.eachRow({includeEmpty:false},row=>{if(inAbs)return;{let hit=false;row.eachCell(c=>{if(isAbsHead(xv(c)))hit=true});if(hit){inAbs=true;cur=null;return}}
+    let a=xv(row.getCell(1));const b=xv(row.getCell(2));if(a==null||(a instanceof Date&&isNaN(a))||a==='')a=fxDate(row.getCell(1),row)??a;
     /* dia ka header (8mm 10mm ...) */
     const dh={};row.eachCell((c,i)=>{const v=xv(c);const m=typeof v==='string'&&/^\s*(\d{1,2})\s*mm\s*$/i.exec(v);if(m&&i>3)dh[i]=+m[1]});if(Object.keys(dh).length>=3)diaCol=dh;
     if(!bill){row.eachCell(c=>{const v=xv(c);const m=typeof v==='string'&&/RUNNING\s+BILL\s+NO\.?\s*(.+)$/i.exec(v);if(m)bill=m[1].trim()})}
@@ -1483,7 +1485,8 @@ function planMB(blocks,w=W()){return blocks.map((b,i)=>{const steel=/kg/i.test(b
   const ru=steel?null:cemRule(b.desc,b.unit,w);
   const kind=steel?'steel':ru?(ru.kind==='conc'?'conc':'cem'):'other';
   const name=steel?'Steel (TMT)':kind==='other'?'No cement content':elemName(b.desc,b.unit,b.itemNo,w);
-  const p={i,kind,bill:b.bill||'',use:kind!=='other'&&!!b.date&&(!steel||!!b.dia),itemNo:b.itemNo,date:b.date,desc:b.desc,qty:b.total,unit:b.unit,page:b.page,dia:b.dia,
+  const castOver=w?.itemCastEndDate&&b.itemNo!=null?w.itemCastEndDate[String(b.itemNo)]:null;
+  const p={i,kind,bill:b.bill||'',use:kind!=='other'&&!!b.date&&(!steel||!!b.dia),itemNo:b.itemNo,date:b.date,castEnd:/^\d{4}-\d{2}-\d{2}$/.test(castOver||'')?castOver:null,desc:b.desc,qty:b.total,unit:b.unit,page:b.page,dia:b.dia,
     grade:ru?.grade||null,lab:ru?.key||'',rlab:ru?.lab||'',src:ru?.src||'',ctrl:!!ru?.ctrl,agg:ru?.agg||{},name,per:ru?Math.round(ru.kg/50*100)/100:0};
   p.wk=wkKey(p);p.avg=num(w.dayAvg?.[p.wk])||dayRate(b.desc,b.unit);p.days=Math.max(1,Math.round(b.total/p.avg));return p})}
 const planCement=planMB;
@@ -1492,9 +1495,19 @@ function rng(seed){let h=1779033703^String(seed).length;for(const ch of String(s
   return()=>{h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return((h^=h>>>16)>>>0)/4294967296}}
 /* qty ko din mein baanto: roz ka avg ±5% (random), jod = poora qty. [{d,q,f}] f = hissa */
 const dayVarOf=(w=W())=>{const v=num(w?.dayVar);return Math.min(60,Math.max(0,v??35))/100};
-function splitDays(p){const n0=Math.max(1,+p.days||1);const R=rng(`${p.itemNo}|${p.date}|${p.qty}|${n0}`);const V=dayVarOf();
+function splitDays(p){const n0=Math.max(1,+p.days||1);
+  /* END date of casting. User override on w.itemCastEndDate[itemNo] (a true cast date, INCLUSIVE) wins; otherwise fall back to the MB bill date (where we backdate one working day for the last cast). */
+  const end=p.castEnd||p.date;
+  const R=rng(`${p.itemNo}|${end}|${p.qty}|${n0}|${p.castEnd?1:0}`);const V=dayVarOf();
   /* practical site: some working days with no work on this item (rain, labour, material) – about 1 in 6, never the last day */
-  const idle=n0>=4?Math.round(n0*(0.08+R()*0.14)):0;let days=workDaysBefore(p.date,n0+idle);
+  const idle=n0>=4?Math.round(n0*(0.08+R()*0.14)):0;
+  let days;
+  if(p.castEnd){
+    /* user gave the actual last-cast date – include it and walk back */
+    days=[];const d=new Date(end+'T00:00:00');while(days.length<n0+idle){if(d.getDay()!==0)days.unshift(isoD(d));d.setDate(d.getDate()-1)}
+  }else{
+    days=workDaysBefore(end,n0+idle);
+  }
   for(let k=0;k<idle;k++){const j=Math.floor(R()*(days.length-1));days.splice(j,1)}const n=days.length;
   /* each day = average × (1 ± V) at random; scaled so the days add up to the MB quantity, kept inside the range */
   /* stratified random: values spread over the whole range, then shuffled */let wt=days.map((_,i)=>1-V+2*V*(i+R())/n);for(let i=n-1;i>0;i--){const j=Math.floor(R()*(i+1));[wt[i],wt[j]]=[wt[j],wt[i]]}for(let it=0;it<20;it++){const m=wt.reduce((a,v)=>a+v,0)/n;wt=wt.map(v=>Math.min(1+V,Math.max(1-V,v/m)))}
@@ -1719,8 +1732,8 @@ const isMbRow=e=>e.src==='mbx'||(!e.src&&/^From MB\b/.test(e.remarks||''));
 function p4Stale(w){try{const want={};planMB(blocksFromEntries(w),w).filter(p=>p.use&&p.per>0&&p.date&&p.kind!=='steel').forEach(p=>want[p.itemNo]=(want[p.itemNo]||0)+Math.round(p.qty*p.per));
   const have={};rowsOf('cement4',w).filter(r=>String(r.itemNo||'').trim()).forEach(r=>have[r.itemNo]=(have[r.itemNo]||0)+(+r.used||0));
   if(!Object.keys(have).length)return false;return [...new Set([...Object.keys(want),...Object.keys(have)])].some(k=>Math.abs((want[k]||0)-(have[k]||0))>1)}catch(e){return false}}
-function mbSig(w){let h=0;const st=x=>{for(const ch of String(x)){h=Math.imul(h^ch.charCodeAt(0),16777619)}};mbOf(w).entries.forEach(e=>{st(e.itemNo);st(e.date||'');st(e.bill);st(JSON.stringify(e.lines||[]))});st(JSON.stringify(w.mix||{}));st(JSON.stringify(w.itemFloors||{}));return (h>>>0).toString(36)}
-function autoRefill(w){try{if(!w||W()!==w)return;const sig=mbSig(w);const ck=w.id+'|'+sig+'|'+rowsOf('cement4',w).length;const fresh=P4CK.get(w.id)===ck;if(w.splitVer===SPLIT_VER&&(w.mbSig==null||w.mbSig===sig)&&(fresh||!p4Stale(w))){P4CK.set(w.id,ck);return}const ids=REGS.filter(g=>MBGEN[g.id]).map(g=>g.id);
+function mbSig(w){let h=0;const st=x=>{for(const ch of String(x)){h=Math.imul(h^ch.charCodeAt(0),16777619)}};mbOf(w).entries.forEach(e=>{st(e.itemNo);st(e.date||'');st(e.bill);st(JSON.stringify(e.lines||[]))});st(JSON.stringify(w.mix||{}));st(JSON.stringify(w.itemFloors||{}));st(JSON.stringify(w.itemCastEndDate||{}));return (h>>>0).toString(36)}
+function autoRefill(w){try{if(!w||W()!==w)return;dropAbstractEntries(w);const sig=mbSig(w);const ck=w.id+'|'+sig+'|'+rowsOf('cement4',w).length;const fresh=P4CK.get(w.id)===ck;if(w.splitVer===SPLIT_VER&&(w.mbSig==null||w.mbSig===sig)&&(fresh||!p4Stale(w))){P4CK.set(w.id,ck);return}const ids=REGS.filter(g=>MBGEN[g.id]).map(g=>g.id);
   if(!ids.length){w.splitVer=SPLIT_VER;w.mbSig=sig;return}const bl=blocksFromEntries(w);if(!bl.length)return;const plan=planMB(bl,w);const bills=[...new Set(bl.map(b=>b.bill))];const x=mbCtx(plan,freqOf(w),{bill:bills[bills.length-1]});
   ids.forEach(id=>{const old=rowsOf(id,w);const om=old.filter(isMbRow).sort((a,b)=>(a.date||'')<(b.date||'')?-1:1);const ents=MBGEN[id](x);
     if((id==='cement4'||id==='steel2')&&ents.length){ents.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);if(om[0]?.opening!=null&&om[0].opening!=='')ents[0].opening=om[0].opening}
@@ -1862,12 +1875,19 @@ function billFor(w,label){const mb=mbOf(w);const n=billNum(label);
     mb.bills.sort((a,c)=>(billNum(a.name)??1e9)-(billNum(c.name)??1e9))}
   return b}
 const MB_SKIP=/measured|recorded|checked|found correct|^\s*shri\b|site engineer|assistant engineer|executive engineer|state\s*\(r&b\)|sub\s*div|computeri[sz]ed|page\s*no|name of (work|agency)|agreement no|measurement for record|item no\.?\s*\/\s*desc|^\s*\[\d+\]\s*$|^\s*date\s*$/i;
+/* heading that starts the abstract part of a bill: "2nd R.A. BILL (ABSTRACT)", "ABSTRACT", "Abstract of RA bill" … (short text only, so an item description never triggers it) */
+const isAbsHead=t=>typeof t==='string'&&t.length<80&&/\(\s*abstract\s*\)|^\s*abstract\b|\babstract\s*(of|sheet)\b|bill\s*abstract/i.test(t.trim());
+/* rows that only exist in an abstract ("Qty. as per this M.B. Page No.", "Total Up to date Qty", "Qty upto Previously Paid" …) */
+const isAbsLine=t=>/qty\.?\s*as\s*per\s*this\s*m\.?\s*b|total\s*up\s*to\s*date\s*qty|qty\s*up\s*to\s*previously\s*paid|qty\s*now\s*to\s*be\s*paid/i.test(t||'');
 function entriesFromGrid(g,billId,fid){const out=[];let cur=null,blk=null,date=null,page=null,c=Date.now();
   const nv=v=>{if(typeof v==='number')return v;if(typeof v==='string'&&/^\s*-?\d+(\.\d+)?\s*$/.test(v))return +v;return null};
   const dOf=v=>v&&typeof v==='object'&&v.d?v.d:(typeof v==='string'&&/^\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}$/.test(v.trim())?(()=>{const[a,b,y]=v.trim().split(/[\/.-]/);return `${y.length===2?'20'+y:y}-${b.padStart(2,'0')}-${a.padStart(2,'0')}`})():null);
   const mk=(dt)=>({id:uid(),_c:c++,bill:billId,date:dt,itemNo:blk.itemNo,page:page!=null?String(page):'',lines:[],src:'upload',fid,_blk:blk});
   const close=()=>{if(cur&&(cur.lines.length||!cur._blk.pushed)){out.push(cur);cur._blk.pushed=true}cur=null};
-  g.rows.forEach(row=>{row=row||[];const txt=row.map(v=>typeof v==='string'?v:'');
+  let inAbs=false;
+  g.rows.forEach(row=>{if(inAbs)return;row=row||[];const txt=row.map(v=>typeof v==='string'?v:'');
+    /* the abstract part of the bill (often on the same sheet, after the MB pages) is NOT measurement – stop reading here, so its Item blocks and dates are never used */
+    if(txt.some(isAbsHead)){close();blk=null;inAbs=true;return}
     const pm=txt.map(t=>/Page\s*No\.?\s*:?-?\s*(\d+)/i.exec(t)).find(Boolean);if(pm){page=+pm[1];return}
     const a=row[0],b=typeof row[1]==='string'?row[1].trim():'';
     const im=/^Item\s*No\.?\s*(\d+[A-Za-z]?)/i.exec(b);
@@ -2080,7 +2100,11 @@ function testCtx(w=W()){const N=needTable(w);const c3=rowsOf('cube3',w).filter(r
   N.samples=c3.filter(r=>!r.setN||r.setN===1).reduce((a,r)=>a+reqSamples(+r.qty),0);N.slumps=c3.filter(r=>!r.setN||r.setN===1).reduce((a,r)=>a+Math.max(1,Math.ceil(+r.qty/50)),0)||rowsOf('slump',w).length;
   N.grades=[...new Set(c3.map(r=>r.grade).filter(g=>fck(g)))];N.months=new Set(c3.map(r=>(r.date||'').slice(0,7)).filter(Boolean)).size;return N}
 let mbImpBusy=false;
-async function ensureMbImported(w,after){const pend=(w.mbFiles||[]).filter(m=>!m.imported||!m.prevChk);if(!pend.length||mbImpBusy)return;mbImpBusy=true;let n=0;
+/* MBs imported before the abstract cut-off may still hold entries read from the abstract pages – remove only those (user edits elsewhere stay) */
+function dropAbstractEntries(w){if(!w||w.absFix)return;const mb=mbOf(w);const n0=mb.entries.length;
+  mb.entries=mb.entries.filter(e=>!(e.src==='upload'&&(e.lines||[]).some(l=>isAbsLine(l.desc))));
+  w.absFix=1;if(mb.entries.length!==n0){delete w.splitVer;delete w.mbSig;try{P4CK.delete(w.id)}catch(e){}}persist()}
+async function ensureMbImported(w,after){dropAbstractEntries(w);const pend=(w.mbFiles||[]).filter(m=>!m.imported||!m.prevChk);if(!pend.length||mbImpBusy)return;mbImpBusy=true;let n=0;
   for(const m of pend){try{const sh=await getSheets(m.id);if(!m.imported)importMbEntries(w,m,sh);else{const b=mbOf(w).bills.find(x=>x.id===m.billId)||billFor(w,m.bill||m.name);
       const pv=prevFromAbstract(w,m,sh[1],b,mbOf(w).entries.filter(e=>e.fid===m.id));m.prevChk=true;if(pv){m.prevInfo=pv;delete w.splitVer}}n++}catch(e){}}mbImpBusy=false;if(n){persist();after&&after()}}
 /* cube & slump test dates – casting dates taken from the Cement Patrak-4 (concrete daily consumption) */
@@ -2492,7 +2516,7 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   try{planMB(blocksFromEntries(w),w).filter(p=>p.date&&/^Beam \+ Slab /.test((p.name||'').split(' – ')[0])).forEach(p=>{if(!wks.some(x=>x[0]===p.wk)){const n=p.wk.split('|')[0];wks.push([p.wk,n,n.toLowerCase(),unitOf(p.unit)||p.unit])}})}catch(e){}
   const F=freqOf(w);
   /* MB per work-type: bill-wise, date-wise, item-wise – shown under each daily-output row so user can guess the daily rate */
-  const dayMB={};const bsByFloor={};const bsItems=[];w.itemFloors??={};try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
+  const dayMB={};const bsByFloor={};const bsItems=[];const castItems=[];w.itemFloors??={};w.itemCastEndDate??={};try{const bl=blocksFromEntries(w);const plan=planMB(bl,w);
     plan.filter(p=>p.date&&p.kind!=='other').forEach(p=>{(dayMB[p.wk]??=[]).push({bill:p.bill||'RA bill',date:p.date,itemNo:p.itemNo,qty:p.kind==='steel'?Math.round(p.qty)/1000:p.qty,unit:unitOf(p.unit)||p.unit})});
     Object.values(dayMB).forEach(a=>a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(parseFloat(x.itemNo)||0)-(parseFloat(y.itemNo)||0)));
     /* collect every concrete item that LOOKS like a beam / slab (desc test, ignoring the user override) so the user can see what the app thinks and change the floor for any item */
@@ -2505,6 +2529,9 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
       const pk=p.itemNo+'|'+role;if(seen[pk])return;seen[pk]=1;
       bsItems.push({no:p.itemNo,role,grade:p.grade,qty:p.qty,unit:p.unit,current:beamSlabFloor(p,w)||'auto'})});
     /* TOTAL beam + slab qty per floor × grade (not per day) – this total drives the cube sample count via reqSamples(). */
+    /* collect every cement/concrete item for the "Actual cast date" override table (so user can move Column, Staircase etc. off the MB bill date) */
+    const seenC={};plan.filter(p=>p.date&&p.use&&(p.kind==='conc'||p.kind==='cem')).forEach(p=>{const k=String(p.itemNo);if(seenC[k])return;seenC[k]=1;
+      castItems.push({no:p.itemNo,nameShort:(p.name||'').split(' – ')[0],grade:p.grade||'',qty:p.qty,unit:p.unit,mbDate:p.date,castEnd:w.itemCastEndDate[k]||''})});
     plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const f=beamSlabFloor(p,w);if(!f)return;
       const key=f+'|'+p.grade;const g=bsByFloor[key]??={floor:f,floorLabel:floorFullName(f),grade:p.grade,qty:0,unit:p.unit,parts:{}};
       g.qty+=p.qty;
@@ -2516,6 +2543,7 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   }catch(e){}
   const bsRows=Object.values(bsByFloor).sort((a,b)=>a.floorLabel<b.floorLabel?-1:a.floorLabel>b.floorLabel?1:a.grade<b.grade?-1:1).map(g=>({...g,cubes:Math.max(1,reqSamples(g.qty)),parts:Object.values(g.parts)}));
   bsItems.sort((a,b)=>(parseFloat(a.no)||0)-(parseFloat(b.no)||0)||(a.role<b.role?-1:1));
+  castItems.sort((a,b)=>(parseFloat(a.no)||0)-(parseFloat(b.no)||0));
   $('#main').innerHTML=`<div class="sheethead"><div><h2>⚙ Settings – this work</h2><div class="sub">${esc(w.name)}</div></div>
     <div class="actions"><button class="btn" id="setGoP4" title="Open Cement Patrak-4 to see the impact">Open Patrak-4</button><button class="btn primary" id="setSave" title="Save and regenerate the registers from the MB using these values">Save &amp; apply</button></div></div>
    <div class="list"><h3>1. Controlled concrete – mix design (per cum)</h3><div style="padding:12px 16px">
@@ -2542,6 +2570,11 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
       <div class="tablewrap"><table class="reg ln"><thead><tr><th>Floor pour</th><th>Grade</th><th>Items (MB)</th><th>Total qty</th><th>Cube samples</th></tr></thead><tbody>
       ${bsRows.map(g=>`<tr><td><b>Beam + Slab ${esc(g.floorLabel)}</b></td><td>${esc(g.grade)}</td><td>${g.parts.map(x=>`Item ${esc(x.no)} ${esc(x.role)} <b>${fmt(x.qty,2)}</b>`).join(' + ')}</td><td class="n"><b>${fmt(g.qty,2)} ${esc(g.unit)}</b></td><td class="n"><b>${g.cubes}</b></td></tr>`).join('')}
       </tbody></table></div>`:'<p class="note" style="margin:10px 0 0">No floors tagged yet – pick a floor above to see the combined total and cube samples.</p>'}</div>`:''}
+    ${castItems.length?`<div style="margin-top:14px"><p class="note" style="margin:0 0 6px 0"><b>Actual cast date per item</b> – by default the app places the last day of casting one working day before the MB bill date. If an item was really cast on a different day (e.g. Column was cast two weeks before the bill was prepared), set that date here and the register entries shift accordingly. Leave blank to keep the default.</p>
+      <div class="tablewrap"><table class="reg ln"><thead><tr><th>Item No.</th><th>Work type</th><th>Grade</th><th>MB qty</th><th>MB bill date</th><th>Actual cast date</th></tr></thead><tbody>
+      ${castItems.map(c=>`<tr><td><b>${esc(c.no)}</b></td><td>${esc(c.nameShort)}</td><td>${esc(c.grade)}</td><td class="n">${fmt(c.qty,2)} ${esc(c.unit)}</td><td>${fdate(c.mbDate)}</td><td><input type="date" data-cast="${esc(c.no)}" value="${esc(c.castEnd||'')}" max="${esc(c.mbDate)}" style="width:150px"></td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="note" style="margin:6px 0 0;font-size:12px">Hint: "Actual cast date" should be the LAST day of casting (if the item spread over several days). Items that spread over N days then show entries on the last N working days ending on that date.</p></div>`:''}
     </div></div>
    <div class="list"><h3>3. Testing frequency</h3><div style="padding:12px 16px"><div class="mbxg">${Object.keys(FREQ_DEF).map(k=>`<label class="chk" style="display:flex;gap:8px;align-items:center">${FREQ_L[k].split('__')[0]}<input data-fq="${k}" value="${F[k]}" inputmode="numeric" style="width:90px;padding:5px 8px;border:1px solid var(--rule-strong);border-radius:6px">${FREQ_L[k].split('__')[1]}</label>`).join('')}</div></div></div>
    <p class="note">After clicking <b>Save</b>, the registers (Cement Patrak-4, Patrak-1, slump, cube, sampling and Material Planning) are regenerated automatically from the MB with the new values. Open the register you want to check – the impact is already in it.</p>`;
@@ -2553,6 +2586,8 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     M.querySelectorAll('[data-wk]').forEach(i=>{const v=num(i.value);if(v>0)w.dayAvg[i.dataset.wk]=v;else delete w.dayAvg[i.dataset.wk]});{const vv=num($('#setVar')?.value);if(vv!=null&&vv>=0)w.dayVar=Math.min(60,vv)}
     /* beam/slab per-item floor overrides */
     w.itemFloors??={};M.querySelectorAll('[data-floor]').forEach(s=>{const no=s.dataset.floor;const v=s.value;if(v==='auto')delete w.itemFloors[no];else w.itemFloors[no]=v});
+    /* per-item actual cast end date overrides */
+    w.itemCastEndDate??={};M.querySelectorAll('[data-cast]').forEach(i=>{const no=i.dataset.cast;const v=(i.value||'').trim();if(/^\d{4}-\d{2}-\d{2}$/.test(v))w.itemCastEndDate[no]=v;else delete w.itemCastEndDate[no]});
     /* clean up orphan "Beam + Slab <Floor>|cum" dayAvg keys and migrate their value to the new active key (e.g. All Floors → 1st Floor when user tags items to 1F) */
     try{const activeWks=new Set(planMB(blocksFromEntries(w),w).map(p=>p.wk));
       const orphans=Object.keys(w.dayAvg||{}).filter(k=>/^Beam \+ Slab /.test(k)&&!activeWks.has(k));
@@ -2561,14 +2596,14 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
         if(target)w.dayAvg[target]=val;delete w.dayAvg[k]})}catch(e){}
     const fq={};M.querySelectorAll('[data-fq]').forEach(i=>{const v=num(i.value);if(v>0)fq[i.dataset.fq]=v});w.freq=fq;if(JSON.stringify(w.mix||{})!==mix0||JSON.stringify(w.dayAvg||{})+w.dayVar!==avg0)delete w.splitVer;persist();if(!quiet)toast('Settings saved')};
   $('#setGoP4').onclick=()=>go('cement4');
-  /* auto-apply when a floor dropdown changes OR a daily-rate / variation input blurs – no need to click "Save & apply" for these edits */
-  M.querySelectorAll('[data-floor]').forEach(s=>s.onchange=()=>$('#setSave').click());
+  /* auto-apply when a floor dropdown or a cast date changes, OR a daily-rate / variation input blurs – no need to click "Save & apply" for these edits */
+  M.querySelectorAll('[data-floor],[data-cast]').forEach(s=>s.onchange=()=>$('#setSave').click());
   M.querySelectorAll('[data-wk],#setVar').forEach(i=>i.onblur=()=>{if(i.value!==i.defaultValue)$('#setSave').click()});
-  $('#setSave').onclick=()=>{const before={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{})};
+  $('#setSave').onclick=()=>{const before={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{}),cd:JSON.stringify(w.itemCastEndDate||{})};
     const b4={cem:rowsOf('cement4',w).filter(r=>r.src==='mbx').length,slump:rowsOf('slump',w).length,cube:rowsOf('cube3',w).length,sampling:rowsOf('sampling',w).length,aggTest:rowsOf('aggTest',w).length};
     save(true);
-    const after={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{})};
-    const changed=[];if(before.mix!==after.mix)changed.push('mix design');if(before.avg!==after.avg)changed.push('daily output');if(before.v!==after.v)changed.push('variation');if(before.fq!==after.fq)changed.push('test frequency');if(before.fl!==after.fl)changed.push('beam/slab floor tags');
+    const after={mix:JSON.stringify(w.mix||{}),avg:JSON.stringify(w.dayAvg||{}),v:w.dayVar,fq:JSON.stringify(w.freq||{}),fl:JSON.stringify(w.itemFloors||{}),cd:JSON.stringify(w.itemCastEndDate||{})};
+    const changed=[];if(before.mix!==after.mix)changed.push('mix design');if(before.avg!==after.avg)changed.push('daily output');if(before.v!==after.v)changed.push('variation');if(before.fq!==after.fq)changed.push('test frequency');if(before.fl!==after.fl)changed.push('beam/slab floor tags');if(before.cd!==after.cd)changed.push('cast dates');
     delete w.splitVer;delete w.mbSig;P4CK.delete(w.id);persist();
     /* force autoRefill to run NOW (before render) so toast shows real after-counts */
     autoRefill(w);syncReceipts(w);autoOpening(w);
@@ -2777,7 +2812,7 @@ function applyFields(w,type,d){const c=mbOf(w).cover;const out=[];const set=(o,k
   return out}
 const mixKey=g=>{const x=String(g).toUpperCase().replace(/\s/g,'');const n=/M-?(\d+)/.exec(x);return n?'M'+(+n[1]>=100?+n[1]/10:+n[1]):String(g)};
 /* snapshot for Undo */
-const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix','itemFloors'];
+const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix','itemFloors','itemCastEndDate'];
 const SNAP_REGS=['cement4','cement1','steel1','steel2','cementTest','mixDesign'];
 const snapW=w=>JSON.stringify({w:Object.fromEntries(SNAP_KEYS.map(k=>[k,w[k]===undefined?null:w[k]])),cover:mbOf(w).cover,regs:Object.fromEntries(SNAP_REGS.map(id=>[id,rowsOf(id,w)]))});
 function undoSnap(w,s){const o=JSON.parse(s);Object.entries(o.w).forEach(([k,v])=>{if(v===null)delete w[k];else w[k]=v});mbOf(w).cover=o.cover;if(o.regs){state.data[w.id]??={};Object.entries(o.regs).forEach(([id,rows])=>{state.data[w.id][id]=rows;persist(id)})}persist()}
