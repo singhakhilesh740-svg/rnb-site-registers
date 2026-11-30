@@ -1965,7 +1965,7 @@ function importMbEntries(w,meta,sheets){const mb=mbOf(w);const b=billFor(w,meta.
   meta.check=bad;meta.dup=dup;persist();return {bill:b.name,count:ents.length,bad,dup}}
 /* where the work was done, from the MB lines of an entry: heading lines without numbers ("GF Column", "S2 ledge" …), else the first few member marks */
 function mbLoc(e){/* full description of where the work was done, exactly as the MB lines say: heading lines (no numbers, e.g. "GF Column") followed by their member marks ("C1-2, C3,5,6,8,35,52 …") */
-  const L=(e.lines||[]).filter(l=>(l.desc||'').trim()&&!isAbsLine(l.desc)&&!/^\s*(total|measured|checked)\b/i.test(l.desc));const groups=[];let cur=null;
+  const L=(e.lines||[]).filter(l=>(l.desc||'').trim()&&!isAbsLine(l.desc)&&!/^\s*(total|measured|checked)\b/i.test(l.desc)&&!/as per original mb|unit weight \(kg|^total length$/i.test(l.desc));const groups=[];let cur=null;
   L.forEach(l=>{const d=l.desc.replace(/\s+/g,' ').trim();const isHead=![l.n1,l.n2,l.L,l.B,l.D].some(v=>num(v)!=null)&&!l.dia;
     if(isHead){cur={h:d,m:[]};groups.push(cur)}else{if(!cur){cur={h:'',m:[]};groups.push(cur)}if(cur.m[cur.m.length-1]!==d)cur.m.push(d)}});
   return groups.map(g=>g.h&&g.m.length?`${g.h}: ${g.m.join(', ')}`:(g.h||g.m.join(', '))).filter(Boolean).join('; ')}
@@ -2559,7 +2559,7 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     /* collect every cement/concrete item for the "Actual cast date" override table (so user can move Column, Staircase etc. off the MB bill date) */
     /* one row per MB entry (an item can be measured on several MB pages / dates, e.g. Column 04-09 and again 10-10) */
     const seenC={};plan.filter(p=>p.date&&p.kind==='conc').forEach(p=>{const k=entryKey(p);
-      const row=seenC[k]??=(castItems.push({key:k,no:p.itemNo,nameShort:(p.name||'').split(' – ')[0],grade:p.grade||'',qty:0,unit:p.unit,mbDate:p.date,page:p.page||'',pours:[]}),castItems[castItems.length-1]);
+      const row=seenC[k]??=(castItems.push({key:k,desc:p.desc||'',no:p.itemNo,nameShort:(p.name||'').split(' – ')[0],grade:p.grade||'',qty:0,unit:p.unit,mbDate:p.date,page:p.page||'',pours:[]}),castItems[castItems.length-1]);
       row.qty+=p.qty;row.mbLoc=p.mbLoc||'';row.pours.push({d:p.pourDate||p.date,q:p.qty,g:p.grp||'',eff:p.castEnd,loc:p.pourLoc||''})});
     /* manual cast-together groups – members, combined qty, cube samples (per grade, on the combined qty) */
     grpRows=[...GL].map(l=>{const mem=plan.filter(p=>p.grp===l);if(!mem.length)return null;const byG={};mem.forEach(p=>{if(p.kind==='conc'&&fck(p.grade))byG[p.grade]=(byG[p.grade]||0)+p.qty});
@@ -2595,7 +2595,8 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
     </tbody></table></div>
     ${castItems.length?`<div style="margin-top:14px"><h3 style="margin:0 0 6px;font-size:15px">Concrete cast chart (date-wise)</h3><p class="note" style="margin:0 0 6px 0">Cement Patrak-4, slump and cube registers for <b>concrete</b> are made from this chart (the daily-average split is not used for concrete). Each MB entry is cast on its MB date by default. Write <b>where</b> each pour was done (e.g. "GF columns C1–C55", "1st floor slab") – it is printed in the cement, slump and cube registers; blank = as written in the MB. If it was poured on more than one day, click <b>+ cast date</b> and enter the quantity for each date (the last date takes the rest). Pours made together on one day can be clubbed in a group – they then give one cement row, one slump entry and cube samples on the combined quantity.</p>
       <div class="tablewrap"><table class="reg ln"><thead><tr><th>MB date / page</th><th>Item</th><th>Work type</th><th>Grade</th><th>MB qty</th><th>Cast date · where cast · qty · club</th></tr></thead><tbody>
-      ${castItems.map(c=>`<tr><td>${fdate(c.mbDate)}${c.page?`<div class="note">${esc(c.page)}</div>`:''}</td><td><b>${esc(c.no)}</b></td><td>${esc(c.nameShort)}</td><td>${esc(c.grade)}</td><td class="n">${fmt(c.qty,2)} ${esc(c.unit)}</td><td>${c.mbLoc?`<div class="note" style="margin-bottom:4px;line-height:1.45;max-width:640px"><b>As in MB:</b> ${esc(c.mbLoc)}</div>`:''}${c.pours.map((x,ix)=>`<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0"><input type="date" data-pd="${esc(c.key)}|${ix}" value="${esc(x.d)}" style="width:145px"><input data-pl="${esc(c.key)}|${ix}" value="${esc(x.loc)}" placeholder="${c.pours.length>1?'where cast on this date':'as in MB (type to change)'}" title="where the casting was done – blank = full description as written in the MB" style="width:210px">${c.pours.length>1?(ix<c.pours.length-1?`<input data-pq="${esc(c.key)}|${ix}" value="${+x.q.toFixed(3)}" inputmode="decimal" style="width:80px" title="quantity cast on this date">`:`<span class="note" style="min-width:80px">${fmt(x.q,2)} (rest)</span>`):`<span class="note" style="min-width:80px">${fmt(x.q,2)}</span>`}<select data-pg="${esc(c.key)}|${ix}" title="club with other pours cast together"><option value="">no club</option>${[...GL].map(l=>`<option value="${l}" ${x.g===l?'selected':''}>Group ${l}${w.castGroups[l]?.name?' – '+esc(w.castGroups[l].name):''}</option>`).join('')}</select>${x.g&&x.eff!==x.d?`<span class="note">→ ${fdate(x.eff)}</span>`:''}${c.pours.length>1?`<button type="button" class="btn small" data-pdel="${esc(c.key)}|${ix}" title="remove this cast date">×</button>`:''}</div>`).join('')}<button type="button" class="btn small" data-padd="${esc(c.key)}">+ cast date</button></td></tr>`).join('')}
+      ${castItems.map(c=>`<tr><td>${fdate(c.mbDate)}${c.page?`<div class="note">${esc(c.page)}</div>`:''}</td><td><b>${esc(c.no)}</b></td><td>${esc(c.nameShort)}</td><td>${esc(c.grade)}</td><td class="n">${fmt(c.qty,2)} ${esc(c.unit)}</td><td>${c.mbLoc?`<div class="note" style="margin-bottom:4px;line-height:1.45;max-width:640px"><b>As in MB:</b> ${esc(c.mbLoc)}</div>`:''}${(()=>{const g=geriSuggest(w,c);if(!g)return '';const same=c.pours.length===1&&c.pours[0].d===g.d;
+        return `<div style="margin:2px 0 6px;padding:4px 8px;border-radius:6px;background:${same?'var(--ok-soft)':'var(--accent-soft)'};font-size:13px">GERI cubes: <b>${esc(g.el)} – ${fdate(g.d)}</b> ${same?'<span class="chip ok">cast date matches</span>':c.pours.length===1?`<button type="button" class="btn small primary" data-geriuse="${esc(c.key)}|${g.d}">Use ${fdate(g.d)} as cast date</button>`:'<span class="note">(split entry – set the matching date above)</span>'}</div>`})()}${c.pours.map((x,ix)=>`<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0"><input type="date" data-pd="${esc(c.key)}|${ix}" value="${esc(x.d)}" style="width:145px"><input data-pl="${esc(c.key)}|${ix}" value="${esc(x.loc)}" placeholder="${c.pours.length>1?'where cast on this date':'as in MB (type to change)'}" title="where the casting was done – blank = full description as written in the MB" style="width:210px">${c.pours.length>1?(ix<c.pours.length-1?`<input data-pq="${esc(c.key)}|${ix}" value="${+x.q.toFixed(3)}" inputmode="decimal" style="width:80px" title="quantity cast on this date">`:`<span class="note" style="min-width:80px">${fmt(x.q,2)} (rest)</span>`):`<span class="note" style="min-width:80px">${fmt(x.q,2)}</span>`}<select data-pg="${esc(c.key)}|${ix}" title="club with other pours cast together"><option value="">no club</option>${[...GL].map(l=>`<option value="${l}" ${x.g===l?'selected':''}>Group ${l}${w.castGroups[l]?.name?' – '+esc(w.castGroups[l].name):''}</option>`).join('')}</select>${x.g&&x.eff!==x.d?`<span class="note">→ ${fdate(x.eff)}</span>`:''}${c.pours.length>1?`<button type="button" class="btn small" data-pdel="${esc(c.key)}|${ix}" title="remove this cast date">×</button>`:''}</div>`).join('')}<button type="button" class="btn small" data-padd="${esc(c.key)}">+ cast date</button></td></tr>`).join('')}
       </tbody></table></div>
       <p class="note" style="margin:12px 0 6px"><b>Club groups</b> – every pour in a group is cast on the group's date (blank = latest pour date in the group).</p>
       ${grpRows.length?`<div class="tablewrap"><table class="reg ln"><thead><tr><th>Group</th><th>Name (optional)</th><th>Cast date</th><th>Entries clubbed</th><th>Total qty</th><th>Cube samples</th></tr></thead><tbody>
@@ -2642,6 +2643,8 @@ function renderSettings(){const w=W();w.mix??={};w.dayAvg??={};
   M.querySelectorAll('[data-padd]').forEach(b=>b.onclick=()=>{save(true);const k=b.dataset.padd;const L=poursNow(k);const last=L[L.length-1]||{d:k.split('|')[1],q:0,g:''};
     const tot=castItems.find(c=>c.key===k)?.qty||0;const before=L.slice(0,-1).reduce((a,x)=>a+x.q,0);const rest=Math.max(0,tot-before);
     last.q=Math.round(rest/2*100)/100;L.push({d:last.d,q:0,g:'',loc:''});w.pours[k]=L;applyNow()});
+  M.querySelectorAll('[data-geriuse]').forEach(b=>b.onclick=()=>{save(true);const v=b.dataset.geriuse;const d=v.split('|').pop();const k=v.slice(0,v.lastIndexOf('|'));const L=poursNow(k);const x=L[0]||{q:0,g:'',loc:''};
+    w.pours[k]=[{d,q:castItems.find(c=>c.key===k)?.qty||x.q,g:x.g||'',loc:x.loc||''}];applyNow();toast('Cast date set to the GERI cube date '+fdate(d))});
   M.querySelectorAll('[data-pdel]').forEach(b=>b.onclick=()=>{save(true);const v=b.dataset.pdel;const k=v.slice(0,v.lastIndexOf('|'));const ix=+v.split('|').pop();const L=poursNow(k);L.splice(ix,1);
     if(L.length<=1&&(!L[0]||!L[0].g)&&(!L[0]||L[0].d===k.split('|')[1]))delete w.pours[k];else w.pours[k]=L;applyNow()});
   M.querySelectorAll('[data-gname]').forEach(i=>i.onblur=()=>{if(i.value!==i.defaultValue)$('#setSave').click()});
@@ -2778,7 +2781,7 @@ async function renderAdmin(){
 }
 
 /* ===================== CHATBOT ===================== */
-const DOCT={ts:'Technical Sanction letter',tender:'Tender approval letter',wo:'Work order',boq:'BOQ / Schedule-B',estimate:'Estimate',mix:'Mix design report',cementbill:'Cement receipt / incoming',steelbill:'Steel receipt / incoming',cubelab:'Cube test result',mb:'Measurement Book',other:'Other document'};
+const DOCT={ts:'Technical Sanction letter',tender:'Tender approval letter',wo:'Work order',boq:'BOQ / Schedule-B',estimate:'Estimate',mix:'Mix design report',cementbill:'Cement receipt / incoming',steelbill:'Steel receipt / incoming',cubelab:'Cube test result',gerisent:'Cubes sent to GERI (cast dates)',mb:'Measurement Book',other:'Other document'};
 const chat={msgs:[],busy:false,files:[]};
 const SYS_X='You read Gujarat Roads & Buildings (PWD) government documents (English or Gujarati). Reply with ONLY one valid JSON object and nothing else. Use null when a value is not in the document. Dates as YYYY-MM-DD. Amounts as plain text exactly as written (e.g. "4,01,55,180.69").';
 const SCHEMA={
@@ -2788,6 +2791,7 @@ const SCHEMA={
  mix:'{"lab":"laboratory name","reportDate":"YYYY-MM-DD","mixes":[{"grade":"M25 / M20 / M15 ...","cement":0,"cementType":"OPC 53 / PPC ...","flyash":0,"ggbs":0,"sand":0,"a20":0,"a10":0,"a40":0,"water":0,"admixture":0,"wc":0,"slump":"design slump mm","target":"target mean strength N/mm2","str7":"7-day trial strength","str28":"28-day trial strength","approved":"yes / no / not stated","labRef":"lab report no. / date"}]}',
  boq:'{"items":[{"no":"item number as printed","qty":0,"unit":"Cum/Sq.m./Kg./Rmt/Nos","rate":0,"desc":"full item description"}]}',
  estimate:'{"items":[{"no":"item number as printed","sor":"SOR item code if any","qty":0,"unit":"","rate":0,"amount":0,"desc":"full item description"}]}',
+  gerisent:'{"lab":"GERI or lab name if written, else GERI","entries":[{"element":"structural element as written, e.g. Tie beam / GF Column / Grade slab / GF Slab / FF Column / Staircase","castDate":"date of cube casting YYYY-MM-DD"}]}',
  cubelab:'{"lab":"GERI / name of lab","letterNo":"GERI letter / vide no.","letterDate":"YYYY-MM-DD","results":[{"grade":"M-20 / M-25 / M-30 ...","castDate":"date of casting YYYY-MM-DD","testDate":"actual date of testing YYYY-MM-DD","age":28,"ageDays":28,"specimens":3,"nMm2":[0,0,0],"avgNMm2":0,"labNo":"GERI lab no.","identificationMark":"identification mark on cube"}]}',
  cementbill:'{"invoices":[[{"date":"date cement was received, YYYY-MM-DD","billNo":"bill / invoice number if any, else empty","challanNo":"challan no. if any","supplier":"dealer / supplier if any","manufacturer":"cement brand / company if any","type":"OPC / PPC / PSC if any","grade":"33 / 43 / 53 if any","bags":0,"mt":0,"weekNo":"","lotNo":"","vehicleNo":""}]}',
  steelbill:'{"invoices":[{"date":"invoice / delivery date YYYY-MM-DD","billNo":"","challanNo":"","supplier":"","manufacturer":"brand / mill","grade":"Fe 500D etc.","heatNo":"heat / cast numbers","vehicleNo":"","dia":{"8":0,"10":0,"12":0,"16":0,"20":0,"25":0,"32":0},"totalMT":0}]}',
@@ -2799,6 +2803,7 @@ const DETECT_PROMPT=`First identify what this document is. Choose exactly one ty
 - "wo": work order letter
 - "boq": BOQ / Schedule-B (list of tender items with quantity and rate)
 - "estimate": estimate (abstract of cost)
+- "gerisent": a short list (often handwritten) of structural elements with the DATE their concrete cubes were cast and sent to GERI / a lab – e.g. "Tie beam – 26/06/026", "GF Column – 20/08/026" – with NO strength results. One entry per line. A 3-digit year such as 026 means 2026; output dates as YYYY-MM-DD (day first: 05/10/026 = 2026-10-05).
 - "cubelab": a concrete-cube test-result sheet from GERI / Government Engineering Research Institute, a private test lab, or a summary / list of cube test results. Each row = one cube sample (grade + casting date + 7-day or 28-day average strength N/mm²).
 - "cementbill": anything recording cement RECEIVED at site – a purchase invoice, tax invoice, delivery challan, OR a plain handwritten / typed note or list of dates with cement quantities (e.g. "5/3 – 672 bags, 10/6 – 840 bags" or a page photo). One entry per date / line.
 - "steelbill": anything recording reinforcement steel (TMT) RECEIVED at site – an invoice, delivery challan, OR a plain handwritten / typed note or list of dates with steel weights (dia-wise if given). One entry per date / line.
@@ -2807,7 +2812,7 @@ const DETECT_PROMPT=`First identify what this document is. Choose exactly one ty
 - "other": anything else
 Then extract its data. Reply with ONLY this JSON: {"type":"<type>","data":<object>}
 The "data" object must follow the schema for that type:
-${Object.entries({ts:1,tender:1,wo:1,mix:1,boq:1,estimate:1,cementbill:1,steelbill:1,cubelab:1,mb:1,other:1}).map(([k])=>`${k}: ${'${SCHEMA.'+k+'}'}`).join('\n')}
+${Object.entries({ts:1,tender:1,wo:1,mix:1,boq:1,estimate:1,cementbill:1,steelbill:1,cubelab:1,gerisent:1,mb:1,other:1}).map(([k])=>`${k}: ${'${SCHEMA.'+k+'}'}`).join('\n')}
 For boq and estimate list every item without skipping; keep item numbers exactly as printed.
 MEASUREMENT BOOK (mb): For each Item No. block on the page(s), output one object:
 - itemNo: the number exactly as printed (may have a letter suffix, e.g. "12" or "2A").
@@ -2859,8 +2864,8 @@ function applyFields(w,type,d){const c=mbOf(w).cover;const out=[];const set=(o,k
   return out}
 const mixKey=g=>{const x=String(g).toUpperCase().replace(/\s/g,'');const n=/M-?(\d+)/.exec(x);return n?'M'+(+n[1]>=100?+n[1]/10:+n[1]):String(g)};
 /* snapshot for Undo */
-const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix','itemFloors','itemCastEndDate','entryGroup','castGroups','pours'];
-const SNAP_REGS=['cement4','cement1','steel1','steel2','cementTest','mixDesign'];
+const SNAP_KEYS=['name','agency','agreementNo','division','subdivision','startDate','timeLimit','stipDate','tenderAmt','tenderPct','estAmt','items','estItems','mix','itemFloors','itemCastEndDate','entryGroup','castGroups','pours','geriCast'];
+const SNAP_REGS=['cement4','cement1','steel1','steel2','cementTest','mixDesign','cube3'];
 const snapW=w=>JSON.stringify({w:Object.fromEntries(SNAP_KEYS.map(k=>[k,w[k]===undefined?null:w[k]])),cover:mbOf(w).cover,regs:Object.fromEntries(SNAP_REGS.map(id=>[id,rowsOf(id,w)]))});
 function undoSnap(w,s){const o=JSON.parse(s);Object.entries(o.w).forEach(([k,v])=>{if(v===null)delete w[k];else w[k]=v});mbOf(w).cover=o.cover;if(o.regs){state.data[w.id]??={};Object.entries(o.regs).forEach(([id,rows])=>{state.data[w.id][id]=rows;persist(id)})}persist()}
 /* auto-apply what was detected; returns html summary */
@@ -2909,10 +2914,42 @@ function applyCubeLab(w,d){const results=(d.results||[]).filter(r=>r&&(r.castDat
   if(changed)persist('cube3');
   return `${done.length?`Updated <b>${done.length}</b> cube test row${done.length===1?'':'s'} in Patrak-3 from <b>${esc(d.lab||'lab result')}</b>${d.letterNo?` (${esc(d.letterNo)})`:''}:<ul style="margin:4px 0 0 18px">${done.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>`:''}${skip.length?`<div class="note">Could not match: ${skip.map(esc).join('; ')}</div>`:''}`||null}
 /* Har cube sample ko lab assign karo: ~10 % GERI, ~10 % Govt-approved lab, baaki Field. Samay ke saath spread. */
-function assignLabTypes(w){if(!w)return;const rows=rowsOf('cube3',w);if(!rows.length)return;
+/* ---- cubes sent to GERI: list of {element, cast date} → mark those cube samples "GERI (Govt lab)" ---- */
+const GERI='GERI (Govt lab)';
+const elTokens=t=>{t=' '+String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,' ')+' ';const o=new Set();
+  if(/ (gf|ground|g f) /.test(t))o.add('gf');if(/ (ff|first|1st|f f) /.test(t))o.add('ff');if(/ (sf|second|2nd) /.test(t))o.add('sf');
+  [['column','column'],['col','column'],['pillar','column'],['beam','beam'],['slab','slab'],['stair','stair'],['tie','tie'],['plinth','plinth'],['grad','grade'],['grade','grade'],['footing','footing'],['foundation','footing'],['lintel','lintel'],['pcc','pcc']].forEach(([k,v])=>{if(new RegExp(' '+k).test(t))o.add(v)});return o};
+/* suggest the GERI cube-cast date for an MB concrete entry: same element type (column / slab+beam / plinth-tie beam / staircase / grade slab), same floor if both say it, cast on or before the MB date (up to 7 days after allowed) */
+function geriType(t){t=' '+String(t||'').toLowerCase()+' ';if(/stair/.test(t))return 'stair';if(/column|pillar|\bcol\b/.test(t))return 'column';if(/tie|plinth/.test(t))return 'plinth';if(/grade|grad |under\s*floor|flooring/.test(t))return 'grade';if(/slab|beam/.test(t))return 'slab';return ''}
+function geriFloor(t){t=' '+String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,' ')+' ';return / (gf|ground|g f) /.test(t)?'gf':/ (ff|first|1st) /.test(t)?'ff':/ (sf|second|2nd) /.test(t)?'sf':''}
+function geriSuggest(w,c){const L=w?.geriCast;if(!L?.length)return null;const txt=`${c.nameShort} ${c.desc||''} ${c.mbLoc||''}`;const ty=geriType(txt);if(!ty)return null;const fl=geriFloor(`${c.mbLoc||''} ${c.desc||''}`);
+  const add=(d,n)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()+n);return isoD(x)};const lim=add(c.mbDate,7);
+  const cand=L.filter(g=>g.d<=lim).map(g=>{const gt=geriType(g.el);const gf=geriFloor(g.el);const tsc=gt===ty?2:((gt==='grade'&&ty==='slab')||(gt==='slab'&&ty==='grade'))?0:-9;const sc=tsc+(gf&&fl?(gf===fl?2:-3):0)+(g.d===c.mbDate?1:0);const gap=(new Date(c.mbDate)-new Date(g.d))/864e5;return {...g,sc,gap}}).filter(g=>g.sc>=0);
+  if(!cand.length)return null;cand.sort((a,b)=>b.sc-a.sc||(a.gap<0)-(b.gap<0)||Math.abs(a.gap)-Math.abs(b.gap));return cand[0]}
+function applyGeriMarks(w){const L=w?.geriCast;if(!L||!L.length)return false;state.data[w.id]??={};const rows=state.data[w.id].cube3??=[];let changed=false;
+  const base=r=>String(r.mark||'').replace(/\s*–\s*Set\s*\d+\/\d+\s*$/,'');
+  L.forEach(g=>{const samples=rows.filter(r=>r.src!=='geri'&&r.date===g.d&&(!r.setN||r.setN===1));const ph=rows.filter(r=>r.src==='geri'&&r.date===g.d&&r.geri===g.el);
+    if(samples.length){/* a real pour on this date – drop any placeholder, mark the best-matching sample */
+      ph.forEach(r=>{rows.splice(rows.indexOf(r),1);changed=true});
+      const et=elTokens(g.el);const score=r=>{const t=elTokens(base(r)+' '+(r.remarks||''));let s=0;et.forEach(x=>{if(t.has(x))s++});return s};
+      const best=samples.slice().sort((a,b)=>score(b)-score(a))[0];
+      rows.filter(r=>r.date===best.date&&r.grade===best.grade&&base(r)===base(best)).forEach(r=>{if(r.labType!==GERI||r.geri!==g.el){r.labType=GERI;r.geri=g.el;changed=true}})}
+    else if(!ph.length){rows.push({id:uid(),_c:Date.now(),date:g.d,grade:'',mark:`${g.el} (cubes sent to GERI)`,qty:'',setN:1,setTot:1,cubesN:'6',cubeSize:'15 સે.મી.',labType:GERI,geri:g.el,src:'geri',
+      remarks:`Cast date as per GERI list. No concrete pour on this date in the Concrete cast chart – set the cast date there to link it to the MB quantity.`});changed=true}});
+  /* with a GERI list, GERI samples come only from the list */
+  rows.forEach(r=>{if(r.labType===GERI&&!r.geri){r.labType='Field';changed=true}});
+  if(changed)persist('cube3');return changed}
+function applyGeriSent(w,d){const es=(d.entries||[]).filter(x=>x&&x.element&&/^\d{4}-\d{2}-\d{2}$/.test(x.castDate||''));if(!es.length)return null;
+  w.geriCast??=[];const add=[];es.forEach(x=>{const el=String(x.element).trim();if(!w.geriCast.some(g=>g.d===x.castDate&&g.el.toLowerCase()===el.toLowerCase())){w.geriCast.push({d:x.castDate,el});add.push(x)}});
+  w.geriCast.sort((a,b)=>a.d<b.d?-1:1);persist();applyGeriMarks(w);
+  const rows=rowsOf('cube3',w);
+  const lines=w.geriCast.filter(g=>es.some(x=>x.castDate===g.d&&String(x.element).trim().toLowerCase()===g.el.toLowerCase())).map(g=>{const r=rows.find(r=>r.geri===g.el&&r.date===g.d);const linked=r&&r.src!=='geri';
+    return `<li>${fdate(g.d)} – <b>${esc(g.el)}</b>: ${linked?`marked GERI on cube sample "${esc(String(r.mark||'').slice(0,90))}"`:'<span class="chip warn">no pour on this date in the Concrete cast chart – placeholder row added</span>'}</li>`});
+  return `Cube register (Patrak-3) – samples sent to <b>${esc(d.lab||'GERI')}</b>:<ul style="margin:4px 0 0 18px">${lines.join('')}</ul>${add.length<es.length?`<div class="note">${es.length-add.length} already recorded – skipped.</div>`:''}<div class="note">Rows with a warning: open Settings → Concrete cast chart and set the cast date of that MB entry to this date; the GERI mark then moves to the real sample.</div>`}
+function assignLabTypes(w){if(!w)return;applyGeriMarks(w);const rows=rowsOf('cube3',w);if(!rows.length)return;
   /* ek sample = ek "set" (setN=1 wali row, ya non-split row) */
   const samples=rows.filter(r=>!r.setN||r.setN===1).sort((a,b)=>(a.date||'')<(b.date||'')?-1:(a.date||'')>(b.date||'')?1:(a._c||0)-(b._c||0));
-  const N=samples.length;if(!N)return;const nG=Math.max(0,Math.round(N*0.10)),nA=Math.max(0,Math.round(N*0.10));
+  const N=samples.length;if(!N)return;const nG=w.geriCast?.length?0:Math.max(0,Math.round(N*0.10)),nA=Math.max(0,Math.round(N*0.10));
   if(nG+nA>N)return;
   const geriIdx=new Set(),appIdx=new Set();
   for(let k=0;k<nG;k++){let idx=Math.min(N-1,Math.floor((k+0.5)*N/Math.max(1,nG)));while(geriIdx.has(idx))idx=(idx+1)%N;geriIdx.add(idx)}
@@ -2944,6 +2981,7 @@ function autoApply(w,type,d){
     return items.length?`<b>${items.length} items</b> saved to <b>Work → Tender Items</b>:${itemsTable(items)}`:null}
   if(type==='cementbill'||type==='steelbill')return applySupplyBill(w,type,d);
   if(type==='cubelab')return applyCubeLab(w,d);
+  if(type==='gerisent')return applyGeriSent(w,d);
   if(type==='estimate'){const items=(d.items||[]).filter(x=>x&&x.desc);w.estItems=items;return items.length?`<b>${items.length} estimate items</b> saved:${itemsTable(items)}`:null}
   if(['ts','tender','wo'].includes(type)){const ch=applyFields(w,type,d);ch.forEach(x=>x.o[x.k]=x.v);
     return ch.length?`Saved to <b>Work details</b>:<table class="kv">${ch.map(x=>`<tr><td>${esc(x.label)}</td><td><b>${esc(x.k.match(/date/i)?fdS(x.v):x.v)}</b>${x.old&&x.old!==x.v?`<div class="note">previously: ${esc(x.k.match(/date/i)?fdS(x.old):x.old)}</div>`:''}</td></tr>`).join('')}</table>`:null}
